@@ -1,0 +1,97 @@
+name: Release Desktop Installers (macOS & Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal
+            platform: macos-latest
+            args: "--target universal-apple-darwin"
+          - name: windows-x64
+            platform: windows-latest
+            args: ""
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Case 1: Triggered by pushing a version tag (e.g. `git tag v0.1.0 && git push --tags`)
+      # Automatically creates a Draft GitHub Release with .dmg (macOS) + .exe & .msi (Windows)
+      - name: Build and upload to GitHub Release (Tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional macOS Code Signing & Notarization secrets (enable when ready):
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "SourceSpace ${{ github.ref_name }}"
+          releaseBody: |
+            ## SourceSpace ${{ github.ref_name }}
+
+            ### Downloads
+            - **macOS (Apple Silicon & Intel Universal)**: `SourceSpace_*_universal.dmg`
+            - **Windows 10/11 (64-bit Recommended)**: `SourceSpace_*_x64-setup.exe`
+            - **Windows 10/11 (MSI Enterprise)**: `SourceSpace_*_x64_en-US.msi`
+
+            > **Note:** Requires System Git installed on your machine (`git` on macOS or Git for Windows).
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      # Case 2: Triggered manually from the GitHub Actions UI ("Run workflow")
+      # Builds installers and uploads them directly as downloadable workflow artifacts
+      - name: Build installers (Manual workflow_dispatch)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: ${{ matrix.args }}
+
+      - name: Upload installer artifacts (Manual workflow_dispatch)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: SourceSpace-${{ matrix.name }}-installers
+          path: |
+            target/**/release/bundle/dmg/*.dmg
+            target/**/release/bundle/nsis/*-setup.exe
+            target/**/release/bundle/msi/*.msi
+          if-no-files-found: warn

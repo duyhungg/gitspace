@@ -1,0 +1,23 @@
+[package]
+name = "source-space"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SourceSpace — Fast Cross-Platform Git GUI Client for macOS and Windows"
+
+[lib]
+name = "source_space_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tauri = { version = "2.1", features = [] }
+tauri-plugin-dialog = "2.0"
+source-space-git-engine = { path = "../crates/git-engine" }
+source-space-watcher = { path = "../crates/watcher" }
