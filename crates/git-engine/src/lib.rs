@@ -29,10 +29,11 @@ use crate::extras::{
 };
 use crate::gitflow::{parse_gitflow_config, GitFlowConfig, GitFlowKind};
 use crate::hosting::{
-    create_pull_request_api, detect_gh_cli_token, get_pull_request_detail_api,
-    list_pull_requests_api, merge_pull_request_api, parse_hosting_remote_url, pr_fetch_refspec,
-    submit_pr_review_api, HostingProviderKind, HostingRemoteInfo, PullRequestDetail,
-    PullRequestSummary,
+    cancel_pipeline_api, create_pull_request_api, detect_gh_cli_token, get_pipeline_jobs_api,
+    get_pull_request_detail_api, list_pipeline_runs_api, list_pull_requests_api,
+    merge_pull_request_api, parse_hosting_remote_url, pr_fetch_refspec, rerun_pipeline_api,
+    submit_pr_review_api, HostingProviderKind, HostingRemoteInfo, PipelineJobSummary,
+    PipelineRunSummary, PullRequestDetail, PullRequestSummary,
 };
 use crate::inspect::{
     parse_commit_header_and_files, parse_conflict_markers, parse_line_porcelain_blame, BlameLine,
@@ -1513,6 +1514,51 @@ impl GitEngine {
         } else {
             Ok(false)
         }
+    }
+
+    // =========================================================================
+    // GitHub Actions & GitLab CI/CD Pipelines
+    // =========================================================================
+
+    pub async fn list_pipeline_runs(
+        &self,
+        repo_root: &Path,
+        branch_filter: Option<&str>,
+        token: Option<&str>,
+    ) -> GitResult<Vec<PipelineRunSummary>> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        list_pipeline_runs_api(&info, branch_filter, token).await
+    }
+
+    pub async fn get_pipeline_jobs(
+        &self,
+        repo_root: &Path,
+        run_id: u64,
+        token: Option<&str>,
+    ) -> GitResult<Vec<PipelineJobSummary>> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        get_pipeline_jobs_api(&info, run_id, token).await
+    }
+
+    pub async fn rerun_pipeline(
+        &self,
+        repo_root: &Path,
+        run_id: u64,
+        failed_only: bool,
+        token: Option<&str>,
+    ) -> GitResult<()> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        rerun_pipeline_api(&info, run_id, failed_only, token).await
+    }
+
+    pub async fn cancel_pipeline(
+        &self,
+        repo_root: &Path,
+        run_id: u64,
+        token: Option<&str>,
+    ) -> GitResult<()> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        cancel_pipeline_api(&info, run_id, token).await
     }
 
     pub async fn merge_branch(

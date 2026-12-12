@@ -18,6 +18,8 @@ import type {
   HostingRemoteInfo,
   ImageDiffPayload,
   LfsStatusPayload,
+  PipelineJobSummary,
+  PipelineRunSummary,
   PullRequestDetail,
   PullRequestSummary,
   RebaseCommitEntry,
@@ -708,6 +710,60 @@ export const gitApi = {
   async clearIndexLock(repoPath: string): Promise<boolean> {
     if (!isTauri()) return false;
     return call<boolean>("clear_index_lock", { repoPath });
+  },
+
+  async listPipelineRuns(
+    repoPath: string,
+    branchFilter: string | null,
+    token: string | null
+  ): Promise<PipelineRunSummary[]> {
+    if (!isTauri()) return [];
+    return call<PipelineRunSummary[]>("list_pipeline_runs", {
+      repoPath,
+      branchFilter,
+      token,
+    });
+  },
+
+  async getPipelineJobs(
+    repoPath: string,
+    runId: number,
+    token: string | null
+  ): Promise<PipelineJobSummary[]> {
+    if (!isTauri()) return [];
+    return call<PipelineJobSummary[]>("get_pipeline_jobs", {
+      repoPath,
+      runId,
+      token,
+    });
+  },
+
+  async rerunPipeline(
+    repoPath: string,
+    runId: number,
+    failedOnly: boolean,
+    token: string | null
+  ): Promise<void> {
+    if (!isTauri()) return;
+    return call<void>("rerun_pipeline", {
+      repoPath,
+      runId,
+      failedOnly,
+      token,
+    });
+  },
+
+  async cancelPipeline(
+    repoPath: string,
+    runId: number,
+    token: string | null
+  ): Promise<void> {
+    if (!isTauri()) return;
+    return call<void>("cancel_pipeline", {
+      repoPath,
+      runId,
+      token,
+    });
   },
 
   async mergeBranch(

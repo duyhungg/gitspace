@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { gitApi } from "../lib/ipc";
+import { SkeletonRows } from "./LoadingSkeleton";
 import type { BranchItem, ReflogEntry, ResetMode } from "../types/git";
 
 const ACTION_FILTERS = [
@@ -215,7 +216,7 @@ export const ReflogModal: React.FC<{
             }}
           >
             {loading ? (
-              <div className="empty-state">Loading reflog…</div>
+              <SkeletonRows count={8} compact />
             ) : filtered.length === 0 ? (
               <div className="empty-state">
                 No reflog entries match the current filter.

@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { gitApi } from "../lib/ipc";
+import { SkeletonDetail, SkeletonRows } from "./LoadingSkeleton";
 import type {
   HostingRemoteInfo,
   PullRequestDetail,
@@ -423,7 +424,7 @@ export const PullRequestsPane: React.FC<PullRequestsPaneProps> = ({
 
         <div className="file-list" style={{ padding: 4 }}>
           {loadingList ? (
-            <div className="empty-state">Loading {prTerm}s…</div>
+            <SkeletonRows count={7} compact />
           ) : filteredPrs.length === 0 ? (
             <div className="empty-state">
               No {stateFilter} {prTerm}s found.
@@ -484,7 +485,7 @@ export const PullRequestsPane: React.FC<PullRequestsPaneProps> = ({
       {/* RIGHT COLUMN: PR DETAIL & CODE REVIEW */}
       <div className="diff-container">
         {loadingDetail ? (
-          <div className="empty-state">Loading {prTerm} details…</div>
+          <SkeletonDetail cards={3} />
         ) : !detail ? (
           <div className="empty-state">
             Select a {prTerm} on the left to inspect diff, comments, and submit reviews.

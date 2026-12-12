@@ -19,10 +19,16 @@ import { DiffViewer, type DiffDisplayMode } from "./components/DiffViewer";
 import { GitConsoleDrawer } from "./components/GitConsoleDrawer";
 import { GitFlowModal } from "./components/GitFlowModal";
 import { InteractiveRebaseModal } from "./components/InteractiveRebaseModal";
+import { PipelinesPane } from "./components/PipelinesPane";
 import { PullRequestsPane } from "./components/PullRequestsPane";
 import { ReflogModal } from "./components/ReflogModal";
 import { Sidebar } from "./components/Sidebar";
 import { StashInspectorPane } from "./components/StashInspectorPane";
+import {
+  ToastStack,
+  type ToastAction,
+  type ToastItem,
+} from "./components/ToastStack";
 import { TopToolbar, type WorkspaceViewMode } from "./components/TopToolbar";
 import {
   WorkingCopyPane,
@@ -146,7 +152,8 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem(STORAGE_VIEW_MODE);
     return saved === "history" ||
       saved === "smart-unified" ||
-      saved === "pull-requests"
+      saved === "pull-requests" ||
+      saved === "pipelines"
       ? saved
       : "working-copy";
   });
@@ -183,8 +190,9 @@ export const App: React.FC = () => {
   const [commandLog, setCommandLog] = useState<CommandLogEntry[]>([]);
 
   const [isBusy, setIsBusy] = useState(false);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [toastBanner, setToastBanner] = useState<string | null>(null);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(1);
 
   const activeRepo =
     repositories.find((r) => r.rootPath === activeRepoPath) ?? null;
@@ -196,12 +204,54 @@ export const App: React.FC = () => {
     (activeRepoPath ? graphLimitByRepo[activeRepoPath] : undefined) ??
     GRAPH_PAGE_SIZE;
 
-  const showToast = useCallback((msg: string) => {
-    setToastBanner(msg);
-    window.setTimeout(() => {
-      setToastBanner((curr) => (curr === msg ? null : curr));
-    }, 2800);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const pushToast = useCallback(
+    (
+      kind: ToastItem["kind"],
+      message: string,
+      actions?: ToastAction[]
+    ) => {
+      const id = toastIdRef.current++;
+      setToasts((prev) => [...prev.slice(-3), { id, kind, message, actions }]);
+    },
+    []
+  );
+
+  const showToast = useCallback(
+    (msg: string, actions?: ToastAction[]) => {
+      pushToast("success", msg, actions);
+    },
+    [pushToast]
+  );
+
+  const setErrorBanner = useCallback(
+    (msg: string | null) => {
+      if (!msg) return;
+      const actions: ToastAction[] = [];
+      if (activeRepoPath && msg.includes("index.lock")) {
+        const repoPathForLock = activeRepoPath;
+        actions.push({
+          label: "Remove Stale index.lock",
+          variant: "danger",
+          onClick: () => {
+            void gitApi.clearIndexLock(repoPathForLock).then((removed) => {
+              pushToast(
+                "success",
+                removed
+                  ? "Removed stale .git/index.lock."
+                  : "No .git/index.lock file found."
+              );
+            });
+          },
+        });
+      }
+      pushToast("error", msg, actions);
+    },
+    [activeRepoPath, pushToast]
+  );
 
   const refreshCommandLog = useCallback(async () => {
     try {
@@ -373,6 +423,9 @@ export const App: React.FC = () => {
       } else if (e.key === "4") {
         e.preventDefault();
         setViewMode("pull-requests");
+      } else if (e.key === "5") {
+        e.preventDefault();
+        setViewMode("pipelines");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -425,9 +478,13 @@ export const App: React.FC = () => {
     })();
   }, [activeRepo, selectedFile]);
 
-  const runAction = async (task: () => Promise<void>) => {
+  const runAction = async (
+    task: () => Promise<void>,
+    label: string = "Working…"
+  ) => {
     try {
       setIsBusy(true);
+      setBusyLabel(label);
       setErrorBanner(null);
       await task();
       if (consoleOpen) {
@@ -440,6 +497,7 @@ export const App: React.FC = () => {
       }
     } finally {
       setIsBusy(false);
+      setBusyLabel(null);
     }
   };
 
@@ -572,6 +630,12 @@ export const App: React.FC = () => {
         run: () => setViewMode("pull-requests"),
       },
       {
+        id: "view-pipelines",
+        label: "Open GitHub Actions / GitLab CI Pipelines",
+        shortcut: "⌘5",
+        run: () => setViewMode("pipelines"),
+      },
+      {
         id: "diff-toggle",
         label: `Switch Diff Mode to ${
           diffDisplayMode === "unified" ? "Side-by-Side Split" : "Unified"
@@ -700,10 +764,9 @@ export const App: React.FC = () => {
         activeRepoPath={activeRepoPath}
         gitEnv={gitEnv}
         updateInfo={updateInfo}
-        viewMode={viewMode}
         consoleOpen={consoleOpen}
         isBusy={isBusy}
-        onChangeViewMode={setViewMode}
+        busyLabel={busyLabel}
         onSelectRepo={(path) => {
           setActiveRepoPath(path);
           setSelectedFile(null);
@@ -711,14 +774,23 @@ export const App: React.FC = () => {
         onCloseRepo={(path) => void handleCloseRepo(path)}
         onOpenRepoDialog={() => void handleOpenRepoDialog()}
         onOpenCloneModal={() => setActiveModal({ kind: "clone-init" })}
-        onRefresh={() => activeRepo && void refreshRepo(activeRepo.rootPath)}
+        onRefresh={() =>
+          activeRepo &&
+          void runAction(
+            () => refreshRepo(activeRepo.rootPath),
+            "Refreshing repository…"
+          )
+        }
         onFetch={() => {
           if (!activeRepo) return;
-          void runAction(async () => {
-            await gitApi.fetchRemote(activeRepo.rootPath, null, true);
-            await refreshRepo(activeRepo.rootPath);
-            showToast("Fetched latest refs from all remotes.");
-          });
+          void runAction(
+            async () => {
+              await gitApi.fetchRemote(activeRepo.rootPath, null, true);
+              await refreshRepo(activeRepo.rootPath);
+              showToast("Fetched latest refs from all remotes.");
+            },
+            "Fetching remotes…"
+          );
         }}
         onOpenPullModal={() => setActiveModal({ kind: "pull" })}
         onOpenPushModal={() => setActiveModal({ kind: "push" })}
@@ -755,6 +827,10 @@ export const App: React.FC = () => {
           });
         }}
       />
+
+      <div className="global-progress-track">
+        {isBusy && <div className="global-progress-bar" />}
+      </div>
 
       {activeRepo && activeRepo.status.operationState !== "normal" && (
         <div className="op-banner">
@@ -807,54 +883,6 @@ export const App: React.FC = () => {
               Abort
             </button>
           </div>
-        </div>
-      )}
-
-      {errorBanner && (
-        <div className="error-banner">
-          <span style={{ userSelect: "text" }}>{errorBanner}</span>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            {activeRepo && errorBanner.includes("index.lock") && (
-              <button
-                type="button"
-                className="btn btn-xs btn-danger"
-                onClick={() =>
-                  void runAction(async () => {
-                    const removed = await gitApi.clearIndexLock(activeRepo.rootPath);
-                    setErrorBanner(null);
-                    await refreshRepo(activeRepo.rootPath);
-                    showToast(
-                      removed
-                        ? "Removed stale .git/index.lock."
-                        : "No .git/index.lock file found."
-                    );
-                  })
-                }
-              >
-                Remove Stale index.lock
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-xs"
-              onClick={() => setErrorBanner(null)}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {toastBanner && (
-        <div className="toast-banner">
-          <span>{toastBanner}</span>
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={() => setToastBanner(null)}
-          >
-            OK
-          </button>
         </div>
       )}
 
@@ -965,15 +993,18 @@ export const App: React.FC = () => {
               isBusy={isBusy}
               onChangeViewMode={setViewMode}
               onCheckoutBranch={(name, isRemote) =>
-                void runAction(async () => {
-                  await gitApi.checkoutRef(
-                    activeRepo.rootPath,
-                    name,
-                    isRemote
-                  );
-                  await refreshRepo(activeRepo.rootPath);
-                  showToast(`Switched to ${name}`);
-                })
+                void runAction(
+                  async () => {
+                    await gitApi.checkoutRef(
+                      activeRepo.rootPath,
+                      name,
+                      isRemote
+                    );
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Switched to ${name}`);
+                  },
+                  `Switching to ${name}…`
+                )
               }
               onMergeBranch={(sourceBranch) => {
                 if (
@@ -983,15 +1014,18 @@ export const App: React.FC = () => {
                 ) {
                   return;
                 }
-                void runAction(async () => {
-                  await gitApi.mergeBranch(
-                    activeRepo.rootPath,
-                    sourceBranch,
-                    false
-                  );
-                  await refreshRepo(activeRepo.rootPath);
-                  showToast(`Merged ${sourceBranch}`);
-                });
+                void runAction(
+                  async () => {
+                    await gitApi.mergeBranch(
+                      activeRepo.rootPath,
+                      sourceBranch,
+                      false
+                    );
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Merged ${sourceBranch}`);
+                  },
+                  `Merging ${sourceBranch}…`
+                );
               }}
               onRebaseOnto={(upstream) => {
                 if (
@@ -1001,11 +1035,14 @@ export const App: React.FC = () => {
                 ) {
                   return;
                 }
-                void runAction(async () => {
-                  await gitApi.rebaseOnto(activeRepo.rootPath, upstream);
-                  await refreshRepo(activeRepo.rootPath);
-                  showToast(`Rebased onto ${upstream}`);
-                });
+                void runAction(
+                  async () => {
+                    await gitApi.rebaseOnto(activeRepo.rootPath, upstream);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Rebased onto ${upstream}`);
+                  },
+                  `Rebasing onto ${upstream}…`
+                );
               }}
               onRenameBranch={(oldName) => {
                 const newName = window.prompt(
@@ -1603,6 +1640,10 @@ export const App: React.FC = () => {
               />
             )}
 
+            {viewMode === "pipelines" && (
+              <PipelinesPane repo={activeRepo} onToast={showToast} />
+            )}
+
             {viewMode === "stash" && inspectedStash && (
               <StashInspectorPane
                 stash={inspectedStash}
@@ -1800,19 +1841,37 @@ export const App: React.FC = () => {
           isBusy={isBusy}
           onClose={() => setActiveModal(null)}
           onPush={(remote, branch, setUpstream, forceWithLease, pushTags) =>
-            void runAction(async () => {
-              await gitApi.pushRemote(
-                activeRepo.rootPath,
-                remote,
-                branch,
-                setUpstream,
-                forceWithLease,
-                pushTags
-              );
-              await refreshRepo(activeRepo.rootPath);
-              setActiveModal(null);
-              showToast("Pushed commits to remote.");
-            })
+            void runAction(
+              async () => {
+                await gitApi.pushRemote(
+                  activeRepo.rootPath,
+                  remote,
+                  branch,
+                  setUpstream,
+                  forceWithLease,
+                  pushTags
+                );
+                await refreshRepo(activeRepo.rootPath);
+                setActiveModal(null);
+                showToast(
+                  pushTags
+                    ? "Pushed commits & tags to remote."
+                    : "Pushed commits to remote.",
+                  [
+                    {
+                      label: "View CI/CD",
+                      variant: "primary",
+                      onClick: () => setViewMode("pipelines"),
+                    },
+                    {
+                      label: "Open PRs",
+                      onClick: () => setViewMode("pull-requests"),
+                    },
+                  ]
+                );
+              },
+              "Pushing to remote…"
+            )
           }
         />
       )}
@@ -2012,6 +2071,15 @@ export const App: React.FC = () => {
           onClose={() => setActiveModal(null)}
         />
       )}
+
+      <ToastStack
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onOpenConsole={() => {
+          setConsoleOpen(true);
+          void refreshCommandLog();
+        }}
+      />
     </div>
   );
 };
