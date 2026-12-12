@@ -309,23 +309,131 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
-  gap: 10px;
-  flex-wrap: wrap;
+  padding: 5px 12px;
+  min-height: 40px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow: visible;
 }
 
 .toolbar-group {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 2px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .toolbar-divider {
   width: 1px;
-  height: 20px;
+  height: 16px;
   background: var(--border);
-  margin: 0 3px;
+  margin: 0 6px;
+  flex-shrink: 0;
+}
+
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+}
+
+.tb-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tb-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.tb-btn-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.tb-btn-primary {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  padding: 0 10px;
+  margin-left: 2px;
+}
+
+.tb-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: #ffffff;
+}
+
+.tb-btn-active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.tb-dropdown-wrap {
+  position: relative;
+}
+
+.tb-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 260;
+  min-width: 220px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-menu);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: toastSlideIn 0.1s ease-out;
+}
+
+.tb-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s ease;
+}
+
+.tb-dropdown-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.tb-dropdown-item-title {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.tb-dropdown-item-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.25;
 }
 
 .segmented-control {
@@ -333,23 +441,26 @@ textarea {
   align-items: center;
   background: var(--bg-chrome);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 7px;
   padding: 2px;
-  gap: 2px;
+  gap: 1px;
 }
 
 .segmented-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
-  border-radius: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
   font-size: 11.5px;
   font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.1s ease, color 0.1s ease;
 }
 
 .segmented-btn:hover {
@@ -357,8 +468,9 @@ textarea {
 }
 
 .segmented-btn.active {
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 
 .btn {

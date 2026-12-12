@@ -1,9 +1,10 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Archive,
   ArrowDownToLine,
   ArrowUpFromLine,
+  ChevronDown,
   Code2,
   Command,
   DownloadCloud,
@@ -27,6 +28,7 @@ import {
   Terminal,
   TerminalSquare,
   Workflow,
+  Wrench,
 } from "lucide-react";
 import { APP_VERSION, usePreferences } from "../lib/i18n";
 import type {
@@ -109,8 +111,28 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleConsole,
 }) => {
   const { locale, theme, t, toggleLocale, toggleTheme } = usePreferences();
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
   const activeRepo =
     repositories.find((r) => r.rootPath === activeRepoPath) ?? null;
+
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setToolsOpen(false);
+    };
+    window.addEventListener("mousedown", onOutside);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onOutside);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [toolsOpen]);
 
   return (
     <header className="top-bar">
@@ -228,41 +250,37 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       </div>
 
       <div className="toolbar">
+        {/* Left: Sync + Core Git Actions + Tools Dropdown */}
         <div className="toolbar-group">
           <button
             type="button"
-            className="btn"
+            className="tb-btn tb-btn-icon"
             disabled={!activeRepo || isBusy}
             onClick={onRefresh}
             title="Refresh Repository Status (⌘R / Ctrl+R)"
           >
-            <RefreshCw size={13} className={isBusy ? "ci-spin" : undefined} />
+            <RefreshCw size={14} className={isBusy ? "ci-spin" : undefined} />
           </button>
-
-          {isBusy && (
-            <span className="busy-pill">
-              <Loader2 size={11} className="ci-spin" />
-              <span>{busyLabel || "Working…"}</span>
-            </span>
-          )}
 
           <button
             type="button"
-            className="btn"
+            className="tb-btn"
             disabled={!activeRepo || isBusy}
             onClick={onFetch}
+            title="Fetch all remotes (--prune)"
           >
-            <DownloadCloud size={13} />
+            <DownloadCloud size={14} />
             <span>{t.fetch}</span>
           </button>
 
           <button
             type="button"
-            className="btn"
+            className="tb-btn"
             disabled={!activeRepo || isBusy}
             onClick={onOpenPullModal}
+            title="Pull from remote"
           >
-            <ArrowDownToLine size={13} />
+            <ArrowDownToLine size={14} />
             <span>{t.pull}</span>
             {activeRepo && activeRepo.status.branch.behind > 0 && (
               <span className="badge-count">
@@ -273,9 +291,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
           <button
             type="button"
-            className="btn btn-primary"
+            className="tb-btn tb-btn-primary"
             disabled={!activeRepo || isBusy}
             onClick={onOpenPushModal}
+            title="Push to remote"
           >
             <ArrowUpFromLine size={13} />
             <span>{t.push}</span>
@@ -293,9 +312,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
           <button
             type="button"
-            className="btn"
+            className="tb-btn"
             disabled={!activeRepo || isBusy}
             onClick={onOpenBranchModal}
+            title="Create New Branch"
           >
             <GitBranch size={13} />
             <span>{t.branch}</span>
@@ -303,9 +323,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
           <button
             type="button"
-            className="btn"
+            className="tb-btn"
             disabled={!activeRepo || isBusy}
             onClick={onOpenTagModal}
+            title="Create Tag"
           >
             <Tag size={13} />
             <span>{t.tag}</span>
@@ -313,84 +334,86 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
           <button
             type="button"
-            className="btn"
+            className="tb-btn"
             disabled={!activeRepo || isBusy}
             onClick={onOpenStashModal}
+            title="Stash Changes"
           >
             <Archive size={13} />
             <span>{t.stash}</span>
           </button>
 
-          <button
-            type="button"
-            className="btn"
-            disabled={!activeRepo || isBusy}
-            onClick={onOpenWorktreeLfsModal}
-            title="Manage Linked Git Worktrees & Git LFS"
-          >
-            <FolderTree size={13} />
-            <span>{t.lfsWorktrees}</span>
-          </button>
+          {/* Compact Tools Dropdown (Worktree & LFS, Reflog, Git Flow) */}
+          <div className="tb-dropdown-wrap" ref={toolsRef}>
+            <button
+              type="button"
+              className={`tb-btn ${toolsOpen ? "tb-btn-active" : ""}`}
+              disabled={!activeRepo || isBusy}
+              onClick={() => setToolsOpen((o) => !o)}
+              title="Advanced Git Tools (Reflog, Git Flow, Worktrees & LFS)"
+            >
+              <Wrench size={13} />
+              <span>Tools</span>
+              <ChevronDown size={11} style={{ opacity: 0.7 }} />
+            </button>
 
-          <button
-            type="button"
-            className="btn"
-            disabled={!activeRepo || isBusy}
-            onClick={onOpenReflogModal}
-            title="Inspect Git Reflog & Recover Lost Commits"
-          >
-            <History size={13} />
-            <span>Reflog</span>
-          </button>
+            {toolsOpen && (
+              <div className="tb-dropdown-menu">
+                <button
+                  type="button"
+                  className="tb-dropdown-item"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenReflogModal();
+                  }}
+                >
+                  <History size={14} color="var(--accent)" />
+                  <div>
+                    <div className="tb-dropdown-item-title">Reflog &amp; Recovery</div>
+                    <div className="tb-dropdown-item-sub">Restore lost commits or resets</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className="tb-dropdown-item"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenGitFlowModal();
+                  }}
+                >
+                  <Workflow size={14} color="var(--purple)" />
+                  <div>
+                    <div className="tb-dropdown-item-title">Git Flow</div>
+                    <div className="tb-dropdown-item-sub">Start &amp; finish feature, release, hotfix</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className="tb-dropdown-item"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenWorktreeLfsModal();
+                  }}
+                >
+                  <FolderTree size={14} color="var(--green)" />
+                  <div>
+                    <div className="tb-dropdown-item-title">{t.lfsWorktrees}</div>
+                    <div className="tb-dropdown-item-sub">Manage linked worktrees &amp; Git LFS</div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
 
-          <button
-            type="button"
-            className="btn"
-            disabled={!activeRepo || isBusy}
-            onClick={onOpenGitFlowModal}
-            title="Git Flow (Init / Start & Finish Feature, Release, Hotfix)"
-          >
-            <Workflow size={13} />
-            <span>Git Flow</span>
-          </button>
-
-          <span className="toolbar-divider" />
-
-          {/* External OS Tools: Editor, Terminal, Finder/Explorer */}
-          <button
-            type="button"
-            className="btn"
-            disabled={!activeRepo}
-            onClick={onOpenInEditor}
-            title="Open Repository in VS Code / Cursor / Zed"
-          >
-            <Code2 size={13} />
-            <span>{t.editor}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn"
-            disabled={!activeRepo}
-            onClick={onOpenInTerminal}
-            title="Open Terminal in Repository Root"
-          >
-            <TerminalSquare size={13} />
-            <span>{t.terminal}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-icon"
-            disabled={!activeRepo}
-            onClick={onRevealInFinder}
-            title="Reveal Repository in Finder / Explorer"
-          >
-            <FolderOpen size={13} />
-          </button>
+          {isBusy && (
+            <span className="busy-pill" style={{ marginLeft: 4 }}>
+              <Loader2 size={11} className="ci-spin" />
+              <span>{busyLabel || "Working…"}</span>
+            </span>
+          )}
         </div>
 
-        {/* Layout Switcher & Command Tools */}
+        {/* Right: Compact View Switcher + OS Launchers + Utilities */}
         <div className="toolbar-group">
           {activeRepo && (
             <div className="segmented-control">
@@ -400,7 +423,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   viewMode === "working-copy" ? "active" : ""
                 }`}
                 onClick={() => onChangeViewMode("working-copy")}
-                title="⌘1"
+                title={`${t.workingCopy} (⌘1)`}
               >
                 <FileDiff size={12} />
                 <span>{t.workingCopy}</span>
@@ -411,10 +434,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   viewMode === "history" ? "active" : ""
                 }`}
                 onClick={() => onChangeViewMode("history")}
-                title="⌘2"
+                title={`${t.logGraph} (⌘2)`}
               >
                 <History size={12} />
-                <span>{t.logGraph}</span>
+                <span>Graph</span>
               </button>
               <button
                 type="button"
@@ -422,10 +445,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   viewMode === "smart-unified" ? "active" : ""
                 }`}
                 onClick={() => onChangeViewMode("smart-unified")}
-                title="⌘3"
+                title={`${t.smartAllInOne} (⌘3)`}
               >
                 <LayoutGrid size={12} />
-                <span>{t.smartAllInOne}</span>
+                <span>All-in-One</span>
               </button>
               <button
                 type="button"
@@ -452,33 +475,69 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             </div>
           )}
 
+          <span className="toolbar-divider" />
+
+          {/* External OS Tools: sleek icon-only ghost buttons */}
           <button
             type="button"
-            className="btn"
+            className="tb-btn tb-btn-icon"
+            disabled={!activeRepo}
+            onClick={onOpenInEditor}
+            title="Open Repository in VS Code / Cursor / Zed"
+          >
+            <Code2 size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="tb-btn tb-btn-icon"
+            disabled={!activeRepo}
+            onClick={onOpenInTerminal}
+            title="Open Terminal in Repository Root"
+          >
+            <TerminalSquare size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="tb-btn tb-btn-icon"
+            disabled={!activeRepo}
+            onClick={onRevealInFinder}
+            title="Reveal Repository in Finder / Explorer"
+          >
+            <FolderOpen size={14} />
+          </button>
+
+          <span className="toolbar-divider" />
+
+          <button
+            type="button"
+            className="tb-btn"
             onClick={onOpenCommandPalette}
             title="Command Palette (⌘K / Ctrl+K)"
+            style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
           >
-            <Command size={13} />
+            <Command size={12} />
             <span>⌘K</span>
           </button>
 
           <button
             type="button"
-            className={`btn ${consoleOpen ? "btn-primary" : ""}`}
+            className={`tb-btn tb-btn-icon ${consoleOpen ? "tb-btn-active" : ""}`}
             onClick={onToggleConsole}
             title="Git Command Output Console"
           >
-            <Terminal size={13} />
+            <Terminal size={14} />
           </button>
 
           <button
             type="button"
-            className="btn btn-icon"
+            className="tb-btn tb-btn-icon"
             disabled={!activeRepo}
             onClick={onOpenSettingsModal}
             title="Repository Remotes & Git Identity"
           >
-            <Settings size={13} />
+            <Settings size={14} />
           </button>
         </div>
       </div>
