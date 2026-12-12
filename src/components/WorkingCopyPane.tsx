@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   FolderTree,
@@ -91,7 +91,31 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
   const [commitMessage, setCommitMessage] = useState("");
   const [amend, setAmend] = useState(false);
   const [signoff, setSignoff] = useState(false);
-  const [pushAfter, setPushAfter] = useState(false);
+  const pushPrefKey = `gitspace.pushImmediately.${repoPath}`;
+  const [pushAfter, setPushAfter] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(pushPrefKey) === "true";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      setPushAfter(localStorage.getItem(pushPrefKey) === "true");
+    } catch {
+      setPushAfter(false);
+    }
+  }, [pushPrefKey]);
+
+  const handleTogglePushAfter = (checked: boolean) => {
+    setPushAfter(checked);
+    try {
+      localStorage.setItem(pushPrefKey, checked ? "true" : "false");
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const firstLineLength = commitMessage.split("\n")[0]?.length ?? 0;
   const canCommit =
@@ -350,7 +374,7 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
               <input
                 type="checkbox"
                 checked={pushAfter}
-                onChange={(e) => setPushAfter(e.target.checked)}
+                onChange={(e) => handleTogglePushAfter(e.target.checked)}
               />
               <span>{t.pushImmediately}</span>
             </label>
