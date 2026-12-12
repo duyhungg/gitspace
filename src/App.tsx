@@ -17,7 +17,10 @@ import { CommitGraphCanvas } from "./components/CommitGraphCanvas";
 import { ConflictResolverModal } from "./components/ConflictResolverModal";
 import { DiffViewer, type DiffDisplayMode } from "./components/DiffViewer";
 import { GitConsoleDrawer } from "./components/GitConsoleDrawer";
+import { GitFlowModal } from "./components/GitFlowModal";
 import { InteractiveRebaseModal } from "./components/InteractiveRebaseModal";
+import { PullRequestsPane } from "./components/PullRequestsPane";
+import { ReflogModal } from "./components/ReflogModal";
 import { Sidebar } from "./components/Sidebar";
 import { StashInspectorPane } from "./components/StashInspectorPane";
 import { TopToolbar, type WorkspaceViewMode } from "./components/TopToolbar";
@@ -88,6 +91,8 @@ type ActiveModal =
   | { kind: "push" }
   | { kind: "settings" }
   | { kind: "worktree-lfs" }
+  | { kind: "reflog" }
+  | { kind: "gitflow" }
   | { kind: "palette" }
   | { kind: "conflict"; details: ConflictFileDetails }
   | { kind: "blame"; filePath: string; lines: BlameLine[] }
@@ -139,7 +144,9 @@ export const App: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>(() => {
     const saved = localStorage.getItem(STORAGE_VIEW_MODE);
-    return saved === "history" || saved === "smart-unified"
+    return saved === "history" ||
+      saved === "smart-unified" ||
+      saved === "pull-requests"
       ? saved
       : "working-copy";
   });
@@ -363,6 +370,9 @@ export const App: React.FC = () => {
       } else if (e.key === "3") {
         e.preventDefault();
         setViewMode("smart-unified");
+      } else if (e.key === "4") {
+        e.preventDefault();
+        setViewMode("pull-requests");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -556,6 +566,12 @@ export const App: React.FC = () => {
         run: () => setViewMode("smart-unified"),
       },
       {
+        id: "view-prs",
+        label: "Open GitHub / GitLab Pull Requests & Review",
+        shortcut: "⌘4",
+        run: () => setViewMode("pull-requests"),
+      },
+      {
         id: "diff-toggle",
         label: `Switch Diff Mode to ${
           diffDisplayMode === "unified" ? "Side-by-Side Split" : "Unified"
@@ -613,6 +629,16 @@ export const App: React.FC = () => {
           id: "wt-lfs",
           label: "Manage Git Worktrees & Git LFS…",
           run: () => setActiveModal({ kind: "worktree-lfs" }),
+        },
+        {
+          id: "reflog",
+          label: "Open Git Reflog & Recovery…",
+          run: () => setActiveModal({ kind: "reflog" }),
+        },
+        {
+          id: "gitflow",
+          label: "Open Git Flow (Feature / Release / Hotfix)…",
+          run: () => setActiveModal({ kind: "gitflow" }),
         },
         {
           id: "fetch",
@@ -702,6 +728,8 @@ export const App: React.FC = () => {
         onOpenTagModal={() => setActiveModal({ kind: "tag", targetOid: null })}
         onOpenStashModal={() => setActiveModal({ kind: "stash" })}
         onOpenWorktreeLfsModal={() => setActiveModal({ kind: "worktree-lfs" })}
+        onOpenReflogModal={() => setActiveModal({ kind: "reflog" })}
+        onOpenGitFlowModal={() => setActiveModal({ kind: "gitflow" })}
         onOpenInTerminal={() =>
           activeRepo && void gitApi.openInTerminal(activeRepo.rootPath)
         }
@@ -785,13 +813,35 @@ export const App: React.FC = () => {
       {errorBanner && (
         <div className="error-banner">
           <span style={{ userSelect: "text" }}>{errorBanner}</span>
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={() => setErrorBanner(null)}
-          >
-            Dismiss
-          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {activeRepo && errorBanner.includes("index.lock") && (
+              <button
+                type="button"
+                className="btn btn-xs btn-danger"
+                onClick={() =>
+                  void runAction(async () => {
+                    const removed = await gitApi.clearIndexLock(activeRepo.rootPath);
+                    setErrorBanner(null);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(
+                      removed
+                        ? "Removed stale .git/index.lock."
+                        : "No .git/index.lock file found."
+                    );
+                  })
+                }
+              >
+                Remove Stale index.lock
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setErrorBanner(null)}
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -1544,6 +1594,15 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {viewMode === "pull-requests" && (
+              <PullRequestsPane
+                repo={activeRepo}
+                isBusy={isBusy}
+                onRefreshRepo={() => refreshRepo(activeRepo.rootPath)}
+                onToast={showToast}
+              />
+            )}
+
             {viewMode === "stash" && inspectedStash && (
               <StashInspectorPane
                 stash={inspectedStash}
@@ -1814,6 +1873,85 @@ export const App: React.FC = () => {
               await gitApi.removeWorktree(activeRepo.rootPath, wtPath, true);
               await refreshRepo(activeRepo.rootPath);
               showToast("Removed worktree.");
+            });
+          }}
+        />
+      )}
+
+      {activeModal?.kind === "reflog" && activeRepo && (
+        <ReflogModal
+          repoPath={activeRepo.rootPath}
+          branches={activeRepo.branches}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onCreateBranchAtCommit={(oid) =>
+            setActiveModal({ kind: "branch", startPoint: oid })
+          }
+          onCheckoutCommit={(oid) =>
+            void runAction(async () => {
+              await gitApi.checkoutRef(activeRepo.rootPath, oid, false);
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast(`Checked out ${oid.slice(0, 7)} (Detached HEAD)`);
+            })
+          }
+          onCherryPickCommit={(oid) =>
+            void runAction(async () => {
+              await gitApi.cherryPickCommit(activeRepo.rootPath, oid);
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast(`Cherry-picked ${oid.slice(0, 7)}`);
+            })
+          }
+          onResetToCommit={(oid, mode) => {
+            if (
+              mode === "hard" &&
+              !window.confirm(
+                `HARD RESET current branch to ${oid.slice(0, 7)}? Uncommitted changes will be discarded.`
+              )
+            ) {
+              return;
+            }
+            void runAction(async () => {
+              await gitApi.resetToCommit(activeRepo.rootPath, oid, mode);
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast(`Reset (${mode}) to ${oid.slice(0, 7)}`);
+            });
+          }}
+        />
+      )}
+
+      {activeModal?.kind === "gitflow" && activeRepo && (
+        <GitFlowModal
+          repo={activeRepo}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onInit={async (cfg) => {
+            await runAction(async () => {
+              await gitApi.gitFlowInit(activeRepo.rootPath, cfg);
+              await refreshRepo(activeRepo.rootPath);
+              showToast("Git Flow initialized.");
+            });
+          }}
+          onStart={async (kind, name) => {
+            await runAction(async () => {
+              await gitApi.gitFlowStart(activeRepo.rootPath, kind, name);
+              await refreshRepo(activeRepo.rootPath);
+              showToast(`Started Git Flow ${kind}: ${name}`);
+            });
+          }}
+          onFinish={async (kind, name, deleteBranch, tagMessage) => {
+            await runAction(async () => {
+              await gitApi.gitFlowFinish(
+                activeRepo.rootPath,
+                kind,
+                name,
+                deleteBranch,
+                tagMessage
+              );
+              await refreshRepo(activeRepo.rootPath);
+              showToast(`Finished Git Flow ${kind}: ${name}`);
             });
           }}
         />

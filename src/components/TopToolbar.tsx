@@ -12,6 +12,7 @@ import {
   FolderTree,
   GitBranch,
   GitFork,
+  GitPullRequest,
   History,
   LayoutGrid,
   Moon,
@@ -23,6 +24,7 @@ import {
   Tag,
   Terminal,
   TerminalSquare,
+  Workflow,
 } from "lucide-react";
 import { APP_VERSION, usePreferences } from "../lib/i18n";
 import type {
@@ -35,6 +37,7 @@ export type WorkspaceViewMode =
   | "working-copy"
   | "history"
   | "smart-unified"
+  | "pull-requests"
   | "stash";
 
 interface TopToolbarProps {
@@ -58,6 +61,8 @@ interface TopToolbarProps {
   onOpenTagModal: () => void;
   onOpenStashModal: () => void;
   onOpenWorktreeLfsModal: () => void;
+  onOpenReflogModal: () => void;
+  onOpenGitFlowModal: () => void;
   onOpenInTerminal: () => void;
   onOpenInEditor: () => void;
   onRevealInFinder: () => void;
@@ -88,6 +93,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenTagModal,
   onOpenStashModal,
   onOpenWorktreeLfsModal,
+  onOpenReflogModal,
+  onOpenGitFlowModal,
   onOpenInTerminal,
   onOpenInEditor,
   onRevealInFinder,
@@ -313,6 +320,28 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <span>{t.lfsWorktrees}</span>
           </button>
 
+          <button
+            type="button"
+            className="btn"
+            disabled={!activeRepo || isBusy}
+            onClick={onOpenReflogModal}
+            title="Inspect Git Reflog & Recover Lost Commits"
+          >
+            <History size={13} />
+            <span>Reflog</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            disabled={!activeRepo || isBusy}
+            onClick={onOpenGitFlowModal}
+            title="Git Flow (Init / Start & Finish Feature, Release, Hotfix)"
+          >
+            <Workflow size={13} />
+            <span>Git Flow</span>
+          </button>
+
           <span className="toolbar-divider" />
 
           {/* External OS Tools: Editor, Terminal, Finder/Explorer */}
@@ -385,6 +414,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               >
                 <LayoutGrid size={12} />
                 <span>{t.smartAllInOne}</span>
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${
+                  viewMode === "pull-requests" ? "active" : ""
+                }`}
+                onClick={() => onChangeViewMode("pull-requests")}
+                title="Pull / Merge Requests (⌘4)"
+              >
+                <GitPullRequest size={12} />
+                <span>PRs</span>
               </button>
             </div>
           )}

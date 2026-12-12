@@ -10,6 +10,7 @@ import {
   FolderTree,
   GitBranch,
   GitMerge,
+  GitPullRequest,
   History,
   Layers,
   LayoutGrid,
@@ -456,6 +457,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="sidebar-item-left">
             <LayoutGrid size={13} />
             <span>{t.smartAllInOne}</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`sidebar-item ${
+            viewMode === "pull-requests" ? "active" : ""
+          }`}
+          onClick={() => onChangeViewMode("pull-requests")}
+        >
+          <span className="sidebar-item-left">
+            <GitPullRequest size={13} />
+            <span>Pull Requests</span>
           </span>
         </button>
       </div>

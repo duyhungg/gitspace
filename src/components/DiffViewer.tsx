@@ -110,6 +110,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   const [selectedByHunk, setSelectedByHunk] = useState<
     Record<number, number[]>
   >({});
+  const [allowLargeDiff, setAllowLargeDiff] = useState(false);
+
+  const totalDiffLines = useMemo(
+    () =>
+      diff ? diff.hunks.reduce((sum, h) => sum + h.lines.length, 0) : 0,
+    [diff]
+  );
+  const isHugeDiff = totalDiffLines > 4000 && !allowLargeDiff;
   const [imagePayload, setImagePayload] = useState<ImageDiffPayload | null>(
     null
   );
@@ -120,6 +128,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
   useEffect(() => {
     setSelectedByHunk({});
+    setAllowLargeDiff(false);
   }, [diff?.newPath, isStagedView, diff?.hunks.length]);
 
   const isImageFile = Boolean(
@@ -363,6 +372,22 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
         <div className="empty-state">Binary file changed — text diff is omitted.</div>
       ) : diff.hunks.length === 0 ? (
         <div className="empty-state">No textual differences in this file.</div>
+      ) : isHugeDiff ? (
+        <div className="empty-state">
+          <div style={{ fontWeight: 600 }}>
+            Large diff hidden ({totalDiffLines.toLocaleString()} lines)
+          </div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: 420 }}>
+            Rendering very large diffs (such as lockfiles or minified bundles) can slow down the UI.
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setAllowLargeDiff(true)}
+          >
+            Load Full Diff Anyway
+          </button>
+        </div>
       ) : (
         <div className="diff-scroll">
           {diff.hunks.map((hunk) => {

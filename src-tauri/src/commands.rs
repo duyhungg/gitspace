@@ -4,12 +4,17 @@ use source_space_git_engine::diff::FileDiff;
 use source_space_git_engine::env::GitEnvironment;
 use source_space_git_engine::error::GitResult;
 use source_space_git_engine::extras::{ImageDiffPayload, LfsStatusPayload};
+use source_space_git_engine::gitflow::{GitFlowConfig, GitFlowKind};
+use source_space_git_engine::hosting::{
+    HostingRemoteInfo, PullRequestDetail, PullRequestSummary,
+};
 use source_space_git_engine::inspect::{
     BlameLine, CommitDetails, ConflictFileDetails, ConflictResolution,
 };
 use source_space_git_engine::log::CommitGraphRow;
 use source_space_git_engine::ops::{GitIdentity, GraphQueryOptions, ResetMode};
 use source_space_git_engine::rebase::{RebaseCommitEntry, RebaseStepInput};
+use source_space_git_engine::reflog::ReflogEntry;
 use source_space_git_engine::runner::CommandLogEntry;
 use source_space_git_engine::status::RepoStatusSnapshot;
 use source_space_git_engine::RepositorySummary;
@@ -137,6 +142,19 @@ pub async fn get_commit_graph(
     let engine = state.engine()?;
     engine
         .commit_graph(Path::new(&repo_path), query.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn get_reflog(
+    state: State<'_, AppState>,
+    repo_path: String,
+    ref_name: Option<String>,
+    limit: Option<usize>,
+) -> GitResult<Vec<ReflogEntry>> {
+    let engine = state.engine()?;
+    engine
+        .get_reflog(Path::new(&repo_path), ref_name.as_deref(), limit)
         .await
 }
 
@@ -349,6 +367,180 @@ pub async fn rename_branch(
     let root = Path::new(&repo_path);
     engine.rename_branch(root, &old_name, &new_name).await?;
     engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn get_gitflow_config(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<GitFlowConfig> {
+    let engine = state.engine()?;
+    engine.get_gitflow_config(Path::new(&repo_path)).await
+}
+
+#[tauri::command]
+pub async fn gitflow_init(
+    state: State<'_, AppState>,
+    repo_path: String,
+    config: GitFlowConfig,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.gitflow_init(root, config).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn gitflow_start(
+    state: State<'_, AppState>,
+    repo_path: String,
+    kind: GitFlowKind,
+    name: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.gitflow_start(root, kind, &name).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn gitflow_finish(
+    state: State<'_, AppState>,
+    repo_path: String,
+    kind: GitFlowKind,
+    name: String,
+    delete_branch: bool,
+    tag_message: Option<String>,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .gitflow_finish(root, kind, &name, delete_branch, tag_message.as_deref())
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn detect_hosting_provider(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<HostingRemoteInfo> {
+    let engine = state.engine()?;
+    engine.detect_hosting_provider(Path::new(&repo_path)).await
+}
+
+#[tauri::command]
+pub async fn list_pull_requests(
+    state: State<'_, AppState>,
+    repo_path: String,
+    state_filter: Option<String>,
+    token: Option<String>,
+) -> GitResult<Vec<PullRequestSummary>> {
+    let engine = state.engine()?;
+    engine
+        .list_pull_requests(
+            Path::new(&repo_path),
+            state_filter.as_deref(),
+            token.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn get_pull_request_detail(
+    state: State<'_, AppState>,
+    repo_path: String,
+    number: u64,
+    token: Option<String>,
+) -> GitResult<PullRequestDetail> {
+    let engine = state.engine()?;
+    engine
+        .get_pull_request_detail(Path::new(&repo_path), number, token.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn create_pull_request(
+    state: State<'_, AppState>,
+    repo_path: String,
+    title: String,
+    body: String,
+    head_branch: String,
+    base_branch: String,
+    draft: bool,
+    token: Option<String>,
+) -> GitResult<PullRequestSummary> {
+    let engine = state.engine()?;
+    engine
+        .create_pull_request(
+            Path::new(&repo_path),
+            &title,
+            &body,
+            &head_branch,
+            &base_branch,
+            draft,
+            token.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn submit_pr_review(
+    state: State<'_, AppState>,
+    repo_path: String,
+    number: u64,
+    event: String,
+    body: String,
+    token: Option<String>,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine
+        .submit_pr_review(
+            Path::new(&repo_path),
+            number,
+            &event,
+            &body,
+            token.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn merge_pull_request(
+    state: State<'_, AppState>,
+    repo_path: String,
+    number: u64,
+    method: String,
+    token: Option<String>,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine
+        .merge_pull_request(Path::new(&repo_path), number, &method, token.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn checkout_pr_branch(
+    state: State<'_, AppState>,
+    repo_path: String,
+    number: u64,
+    head_branch: Option<String>,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .checkout_pr_branch(root, number, head_branch.as_deref())
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn clear_index_lock(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<bool> {
+    let engine = state.engine()?;
+    engine.clear_index_lock(Path::new(&repo_path)).await
 }
 
 #[tauri::command]

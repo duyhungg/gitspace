@@ -61,6 +61,8 @@ pub struct GraphQueryOptions {
     pub search: Option<String>,
     pub author: Option<String>,
     pub file_path: Option<String>,
+    pub code_search: Option<String>,
+    pub code_search_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

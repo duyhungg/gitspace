@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Code2,
   Copy,
   GitBranch,
   GitCommitHorizontal,
@@ -155,6 +156,10 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
   const [commitDiff, setCommitDiff] = useState<FileDiff | null>(null);
   const [searchInput, setSearchInput] = useState(query.search ?? "");
   const [authorInput, setAuthorInput] = useState(query.author ?? "");
+  const [codeSearchInput, setCodeSearchInput] = useState(query.codeSearch ?? "");
+  const [codeSearchMode, setCodeSearchMode] = useState<"string" | "regex">(
+    query.codeSearchMode === "regex" ? "regex" : "string"
+  );
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -335,11 +340,14 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
     ctx.restore();
   }, [commits, startRow, endRow, graphColumnWidth, windowHeightPx, windowTopPx]);
 
-  const applySearchFilter = () => {
+  const applySearchFilter = (nextCodeMode?: "string" | "regex") => {
+    const mode = nextCodeMode ?? codeSearchMode;
     onChangeQuery({
       ...query,
       search: searchInput.trim() || null,
       author: authorInput.trim() || null,
+      codeSearch: codeSearchInput.trim() || null,
+      codeSearchMode: codeSearchInput.trim() ? mode : null,
     });
   };
 
@@ -462,16 +470,76 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
         <input
           type="text"
           className="input-field"
-          style={{ width: 120, padding: "3px 8px", fontSize: 11.5 }}
+          style={{ width: 110, padding: "3px 8px", fontSize: 11.5 }}
           placeholder="Author…"
           value={authorInput}
           onChange={(e) => setAuthorInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && applySearchFilter()}
         />
 
-        <button type="button" className="btn btn-xs" onClick={applySearchFilter}>
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            minWidth: 155,
+          }}
+        >
+          <Code2 size={12} color="var(--text-muted)" />
+          <input
+            type="text"
+            className="input-field"
+            style={{ width: 130, padding: "3px 8px", fontSize: 11.5, fontFamily: "var(--font-mono)" }}
+            placeholder={codeSearchMode === "regex" ? "Code regex (-G)…" : "Code string (-S)…"}
+            title={
+              codeSearchMode === "regex"
+                ? "Git Pickaxe -G: find commits whose diff matches this regex"
+                : "Git Pickaxe -S: find commits that added or removed this exact string"
+            }
+            value={codeSearchInput}
+            onChange={(e) => setCodeSearchInput(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && applySearchFilter()}
+          />
+          <button
+            type="button"
+            className="btn btn-xs"
+            style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}
+            title={
+              codeSearchMode === "regex"
+                ? "Mode: -G (Regex in diff). Click to switch to -S (Exact string)"
+                : "Mode: -S (Exact string added/removed). Click to switch to -G (Regex)"
+            }
+            onClick={() => {
+              const nextMode = codeSearchMode === "string" ? "regex" : "string";
+              setCodeSearchMode(nextMode);
+              if (codeSearchInput.trim()) {
+                applySearchFilter(nextMode);
+              }
+            }}
+          >
+            {codeSearchMode === "regex" ? "-G" : "-S"}
+          </button>
+        </div>
+
+        <button type="button" className="btn btn-xs" onClick={() => applySearchFilter()}>
           Filter
         </button>
+
+        {query.codeSearch && (
+          <span className="env-pill">
+            <span>
+              Code ({query.codeSearchMode === "regex" ? "-G" : "-S"}): {query.codeSearch}
+            </span>
+            <X
+              size={11}
+              style={{ cursor: "pointer" }}
+              onClick={() => {
+                setCodeSearchInput("");
+                onChangeQuery({ ...query, codeSearch: null, codeSearchMode: null });
+              }}
+            />
+          </span>
+        )}
 
         {query.filePath && (
           <span className="env-pill">

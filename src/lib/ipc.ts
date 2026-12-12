@@ -11,12 +11,18 @@ import type {
   ConflictResolution,
   FileDiff,
   GitEnvironment,
+  GitFlowConfig,
+  GitFlowKind,
   GitIdentity,
   GraphQueryOptions,
+  HostingRemoteInfo,
   ImageDiffPayload,
   LfsStatusPayload,
+  PullRequestDetail,
+  PullRequestSummary,
   RebaseCommitEntry,
   RebaseStepInput,
+  ReflogEntry,
   RepoChangedEvent,
   RepositorySummary,
   RepoStatusSnapshot,
@@ -313,6 +319,36 @@ export const gitApi = {
     return call<CommitGraphRow[]>("get_commit_graph", { repoPath, query });
   },
 
+  async getReflog(
+    repoPath: string,
+    refName: string | null = "HEAD",
+    limit: number = 200
+  ): Promise<ReflogEntry[]> {
+    if (!isTauri()) {
+      return [
+        {
+          selector: "HEAD@{0}",
+          oid: "9f4b2c1000000000000000000000000000000001",
+          shortOid: "9f4b2c1",
+          action: "commit",
+          message: "commit: feat: complete SmartGit & SourceTree layout",
+          commitSubject: "feat: complete SmartGit & SourceTree layout",
+          timestamp: Math.floor(Date.now() / 1000) - 600,
+        },
+        {
+          selector: "HEAD@{1}",
+          oid: "7a1d0e8000000000000000000000000000000002",
+          shortOid: "7a1d0e8",
+          action: "reset",
+          message: "reset: moving to HEAD~1",
+          commitSubject: "fix: sidebar hover layout shift",
+          timestamp: Math.floor(Date.now() / 1000) - 3600,
+        },
+      ];
+    }
+    return call<ReflogEntry[]>("get_reflog", { repoPath, refName, limit });
+  },
+
   async getCommitDetails(repoPath: string, oid: string): Promise<CommitDetails> {
     if (!isTauri()) {
       const row = DEMO_GRAPH.find((c) => c.oid === oid) ?? DEMO_GRAPH[0];
@@ -507,6 +543,171 @@ export const gitApi = {
   ): Promise<RepositorySummary> {
     if (!isTauri()) return structuredClone(DEMO_SUMMARY);
     return call<RepositorySummary>("rename_branch", { repoPath, oldName, newName });
+  },
+
+  async getGitFlowConfig(repoPath: string): Promise<GitFlowConfig> {
+    if (!isTauri()) {
+      return {
+        initialized: false,
+        mainBranch: "main",
+        developBranch: "develop",
+        featurePrefix: "feature/",
+        releasePrefix: "release/",
+        hotfixPrefix: "hotfix/",
+        versionTagPrefix: "v",
+      };
+    }
+    return call<GitFlowConfig>("get_gitflow_config", { repoPath });
+  },
+
+  async gitFlowInit(
+    repoPath: string,
+    config: GitFlowConfig
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("gitflow_init", { repoPath, config });
+  },
+
+  async gitFlowStart(
+    repoPath: string,
+    kind: GitFlowKind,
+    name: string
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("gitflow_start", { repoPath, kind, name });
+  },
+
+  async gitFlowFinish(
+    repoPath: string,
+    kind: GitFlowKind,
+    name: string,
+    deleteBranch: boolean,
+    tagMessage: string | null
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("gitflow_finish", {
+      repoPath,
+      kind,
+      name,
+      deleteBranch,
+      tagMessage,
+    });
+  },
+
+  async detectHostingProvider(repoPath: string): Promise<HostingRemoteInfo> {
+    if (!isTauri()) {
+      return {
+        provider: "github",
+        host: "github.com",
+        owner: "demo",
+        repo: "gitspace",
+        projectPath: "demo/gitspace",
+        remoteUrl: "https://github.com/demo/gitspace.git",
+        hasCliToken: false,
+      };
+    }
+    return call<HostingRemoteInfo>("detect_hosting_provider", { repoPath });
+  },
+
+  async listPullRequests(
+    repoPath: string,
+    stateFilter: "open" | "closed" | "all",
+    token: string | null
+  ): Promise<PullRequestSummary[]> {
+    if (!isTauri()) return [];
+    return call<PullRequestSummary[]>("list_pull_requests", {
+      repoPath,
+      stateFilter,
+      token,
+    });
+  },
+
+  async getPullRequestDetail(
+    repoPath: string,
+    number: number,
+    token: string | null
+  ): Promise<PullRequestDetail> {
+    if (!isTauri()) {
+      throw new Error("Pull Request detail requires the desktop Tauri runtime.");
+    }
+    return call<PullRequestDetail>("get_pull_request_detail", {
+      repoPath,
+      number,
+      token,
+    });
+  },
+
+  async createPullRequest(
+    repoPath: string,
+    title: string,
+    body: string,
+    headBranch: string,
+    baseBranch: string,
+    draft: boolean,
+    token: string | null
+  ): Promise<PullRequestSummary> {
+    if (!isTauri()) {
+      throw new Error("Creating Pull Requests requires the desktop Tauri runtime.");
+    }
+    return call<PullRequestSummary>("create_pull_request", {
+      repoPath,
+      title,
+      body,
+      headBranch,
+      baseBranch,
+      draft,
+      token,
+    });
+  },
+
+  async submitPrReview(
+    repoPath: string,
+    number: number,
+    event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT",
+    body: string,
+    token: string | null
+  ): Promise<void> {
+    if (!isTauri()) return;
+    return call<void>("submit_pr_review", {
+      repoPath,
+      number,
+      event,
+      body,
+      token,
+    });
+  },
+
+  async mergePullRequest(
+    repoPath: string,
+    number: number,
+    method: "merge" | "squash" | "rebase",
+    token: string | null
+  ): Promise<void> {
+    if (!isTauri()) return;
+    return call<void>("merge_pull_request", {
+      repoPath,
+      number,
+      method,
+      token,
+    });
+  },
+
+  async checkoutPrBranch(
+    repoPath: string,
+    number: number,
+    headBranch: string | null
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("checkout_pr_branch", {
+      repoPath,
+      number,
+      headBranch,
+    });
+  },
+
+  async clearIndexLock(repoPath: string): Promise<boolean> {
+    if (!isTauri()) return false;
+    return call<boolean>("clear_index_lock", { repoPath });
   },
 
   async mergeBranch(

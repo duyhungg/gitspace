@@ -186,6 +186,79 @@ export interface GraphQueryOptions {
   search?: string | null;
   author?: string | null;
   filePath?: string | null;
+  codeSearch?: string | null;
+  codeSearchMode?: "string" | "regex" | null;
+}
+
+export interface ReflogEntry {
+  selector: string;
+  oid: string;
+  shortOid: string;
+  action: string;
+  message: string;
+  commitSubject: string;
+  timestamp: number;
+}
+
+export type GitFlowKind = "feature" | "release" | "hotfix";
+
+export interface GitFlowConfig {
+  initialized: boolean;
+  mainBranch: string;
+  developBranch: string;
+  featurePrefix: string;
+  releasePrefix: string;
+  hotfixPrefix: string;
+  versionTagPrefix: string;
+}
+
+export type HostingProviderKind = "github" | "gitlab" | "unknown";
+
+export interface HostingRemoteInfo {
+  provider: HostingProviderKind;
+  host: string;
+  owner: string;
+  repo: string;
+  projectPath: string;
+  remoteUrl: string;
+  hasCliToken: boolean;
+}
+
+export interface PullRequestSummary {
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  author: string;
+  headBranch: string;
+  baseBranch: string;
+  htmlUrl: string;
+  updatedAt: string;
+  commentsCount: number;
+}
+
+export interface PullRequestComment {
+  id: string;
+  author: string;
+  body: string;
+  createdAt: string;
+  kind: string;
+  state: string | null;
+}
+
+export interface PullRequestFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface PullRequestDetail {
+  summary: PullRequestSummary;
+  body: string;
+  files: PullRequestFile[];
+  comments: PullRequestComment[];
 }
 
 export interface CommitFileDelta {

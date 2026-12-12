@@ -2,11 +2,14 @@ pub mod diff;
 pub mod env;
 pub mod error;
 pub mod extras;
+pub mod gitflow;
+pub mod hosting;
 pub mod inspect;
 pub mod log;
 pub mod ops;
 pub mod queue;
 pub mod rebase;
+pub mod reflog;
 pub mod runner;
 pub mod status;
 
@@ -24,6 +27,13 @@ use crate::extras::{
     open_in_os_terminal, parse_lfs_ls_files, reveal_in_os_file_manager, to_data_url,
     ImageDiffPayload, LfsStatusPayload,
 };
+use crate::gitflow::{parse_gitflow_config, GitFlowConfig, GitFlowKind};
+use crate::hosting::{
+    create_pull_request_api, detect_gh_cli_token, get_pull_request_detail_api,
+    list_pull_requests_api, merge_pull_request_api, parse_hosting_remote_url, pr_fetch_refspec,
+    submit_pr_review_api, HostingProviderKind, HostingRemoteInfo, PullRequestDetail,
+    PullRequestSummary,
+};
 use crate::inspect::{
     parse_commit_header_and_files, parse_conflict_markers, parse_line_porcelain_blame, BlameLine,
     CommitDetails, ConflictFileDetails, ConflictResolution, COMMIT_DETAIL_HEADER_FORMAT,
@@ -37,6 +47,7 @@ use crate::queue::RepoQueueRegistry;
 use crate::rebase::{
     build_rebase_todo_script, to_git_sh_path, RebaseCommitEntry, RebaseStepInput,
 };
+use crate::reflog::{parse_reflog_z, ReflogEntry, GIT_REFLOG_FORMAT};
 use crate::runner::{CommandLogEntry, CommandOptions, GitRunner};
 use crate::status::{
     detect_operation_state, parse_porcelain_v2_z, RepoOperationState, RepoStatusSnapshot,
@@ -532,6 +543,15 @@ impl GitEngine {
             args.push(format!("--author={}", author));
         }
 
+        if let Some(code) = query.code_search.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let mode = query.code_search_mode.as_deref().unwrap_or("string");
+            if mode == "regex" {
+                args.push(format!("-G{}", code));
+            } else {
+                args.push(format!("-S{}", code));
+            }
+        }
+
         if let Some(file_p) = query.file_path.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
             args.push("--follow".to_string());
             args.push("--".to_string());
@@ -547,6 +567,41 @@ impl GitEngine {
             Ok(out) => Ok(parse_log_and_layout_graph(&out.stdout)),
             Err(GitError::CommandFailed { stderr, .. })
                 if stderr.contains("does not have any commits yet") =>
+            {
+                Ok(Vec::new())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn get_reflog(
+        &self,
+        repo_root: &Path,
+        ref_name: Option<&str>,
+        limit: Option<usize>,
+    ) -> GitResult<Vec<ReflogEntry>> {
+        let target_ref = ref_name
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("HEAD");
+        let max_count = limit.unwrap_or(200).clamp(1, 1000);
+        let format_arg = format!("--format={}", GIT_REFLOG_FORMAT);
+        let limit_arg = format!("-n{}", max_count);
+
+        let result = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["reflog", "show", target_ref, &limit_arg, "-z", &format_arg],
+                CommandOptions::read_only(),
+            )
+            .await;
+
+        match result {
+            Ok(out) => Ok(parse_reflog_z(&out.stdout)),
+            Err(GitError::CommandFailed { stderr, .. })
+                if stderr.contains("does not have any commits yet")
+                    || stderr.contains("unknown revision") =>
             {
                 Ok(Vec::new())
             }
@@ -1067,6 +1122,397 @@ impl GitEngine {
                 Ok(())
             })
             .await
+    }
+
+    // =========================================================================
+    // Native Git Flow (Init / Start / Finish — 100% System Git)
+    // =========================================================================
+
+    pub async fn get_gitflow_config(&self, repo_root: &Path) -> GitResult<GitFlowConfig> {
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["config", "--local", "--get-regexp", r"^gitflow\."],
+                CommandOptions {
+                    read_only: true,
+                    allowed_exit_codes: vec![0, 1],
+                    ..CommandOptions::default()
+                },
+            )
+            .await?;
+        Ok(parse_gitflow_config(&out.stdout_lossy()))
+    }
+
+    pub async fn gitflow_init(
+        &self,
+        repo_root: &Path,
+        config: GitFlowConfig,
+    ) -> GitResult<GitFlowConfig> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let main_b = if config.main_branch.trim().is_empty() {
+            "main".to_string()
+        } else {
+            config.main_branch.trim().to_string()
+        };
+        let dev_b = if config.develop_branch.trim().is_empty() {
+            "develop".to_string()
+        } else {
+            config.develop_branch.trim().to_string()
+        };
+        let f_pre = config.feature_prefix.trim().to_string();
+        let r_pre = config.release_prefix.trim().to_string();
+        let h_pre = config.hotfix_prefix.trim().to_string();
+        let v_pre = config.version_tag_prefix.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let pairs = [
+                    ("gitflow.branch.master", main_b.as_str()),
+                    ("gitflow.branch.develop", dev_b.as_str()),
+                    ("gitflow.prefix.feature", f_pre.as_str()),
+                    ("gitflow.prefix.release", r_pre.as_str()),
+                    ("gitflow.prefix.hotfix", h_pre.as_str()),
+                    ("gitflow.prefix.versiontag", v_pre.as_str()),
+                ];
+                for (k, v) in pairs {
+                    runner
+                        .exec(Some(&root), ["config", "--local", k, v], CommandOptions::default())
+                        .await?;
+                }
+
+                // Ensure develop branch exists locally
+                let dev_ref = format!("refs/heads/{}", dev_b);
+                let check_dev = runner
+                    .exec(
+                        Some(&root),
+                        ["show-ref", "--verify", "--quiet", &dev_ref],
+                        CommandOptions {
+                            read_only: true,
+                            allowed_exit_codes: vec![0, 1],
+                            ..CommandOptions::default()
+                        },
+                    )
+                    .await?;
+                if check_dev.status_code != Some(0) {
+                    let main_ref = format!("refs/heads/{}", main_b);
+                    let check_main = runner
+                        .exec(
+                            Some(&root),
+                            ["show-ref", "--verify", "--quiet", &main_ref],
+                            CommandOptions {
+                                read_only: true,
+                                allowed_exit_codes: vec![0, 1],
+                                ..CommandOptions::default()
+                            },
+                        )
+                        .await?;
+                    if check_main.status_code == Some(0) {
+                        runner
+                            .exec(
+                                Some(&root),
+                                ["branch", &dev_b, &main_b],
+                                CommandOptions::default(),
+                            )
+                            .await?;
+                    } else {
+                        runner
+                            .exec(Some(&root), ["branch", &dev_b], CommandOptions::default())
+                            .await?;
+                    }
+                }
+                Ok::<(), GitError>(())
+            })
+            .await?;
+
+        self.get_gitflow_config(repo_root).await
+    }
+
+    pub async fn gitflow_start(
+        &self,
+        repo_root: &Path,
+        kind: GitFlowKind,
+        name: &str,
+    ) -> GitResult<String> {
+        let cfg = self.get_gitflow_config(repo_root).await?;
+        if !cfg.initialized {
+            return Err(GitError::ParseError(
+                "Git Flow is not initialized in this repository yet.".to_string(),
+            ));
+        }
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(GitError::ParseError(
+                "Git Flow branch name cannot be empty.".to_string(),
+            ));
+        }
+        let (full_branch, _) = cfg.normalize_branch_name(kind, clean);
+        let base_branch = cfg.base_branch_for(kind).to_string();
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let created = full_branch.clone();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["checkout", "-b", &full_branch, &base_branch],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok::<(), GitError>(())
+            })
+            .await?;
+
+        Ok(created)
+    }
+
+    pub async fn gitflow_finish(
+        &self,
+        repo_root: &Path,
+        kind: GitFlowKind,
+        name: &str,
+        delete_branch: bool,
+        tag_message: Option<&str>,
+    ) -> GitResult<()> {
+        let cfg = self.get_gitflow_config(repo_root).await?;
+        if !cfg.initialized {
+            return Err(GitError::ParseError(
+                "Git Flow is not initialized in this repository yet.".to_string(),
+            ));
+        }
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(GitError::ParseError(
+                "Git Flow branch name cannot be empty.".to_string(),
+            ));
+        }
+        let (full_branch, short_name) = cfg.normalize_branch_name(kind, clean);
+        let main_b = cfg.main_branch.clone();
+        let dev_b = cfg.develop_branch.clone();
+        let tag_name = format!("{}{}", cfg.version_tag_prefix, short_name);
+        let tag_msg = tag_message
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                match kind {
+                    GitFlowKind::Feature => {
+                        runner
+                            .exec(Some(&root), ["checkout", &dev_b], CommandOptions::default())
+                            .await?;
+                        runner
+                            .exec(
+                                Some(&root),
+                                ["merge", "--no-ff", &full_branch],
+                                CommandOptions::default(),
+                            )
+                            .await?;
+                    }
+                    GitFlowKind::Release | GitFlowKind::Hotfix => {
+                        runner
+                            .exec(Some(&root), ["checkout", &main_b], CommandOptions::default())
+                            .await?;
+                        runner
+                            .exec(
+                                Some(&root),
+                                ["merge", "--no-ff", &full_branch],
+                                CommandOptions::default(),
+                            )
+                            .await?;
+                        if let Some(msg) = tag_msg {
+                            runner
+                                .exec(
+                                    Some(&root),
+                                    ["tag", "-a", &tag_name, "-m", &msg],
+                                    CommandOptions::default(),
+                                )
+                                .await?;
+                        } else {
+                            runner
+                                .exec(Some(&root), ["tag", &tag_name], CommandOptions::default())
+                                .await?;
+                        }
+                        runner
+                            .exec(Some(&root), ["checkout", &dev_b], CommandOptions::default())
+                            .await?;
+                        runner
+                            .exec(
+                                Some(&root),
+                                ["merge", "--no-ff", &main_b],
+                                CommandOptions::default(),
+                            )
+                            .await?;
+                    }
+                }
+
+                if delete_branch {
+                    runner
+                        .exec(
+                            Some(&root),
+                            ["branch", "-d", &full_branch],
+                            CommandOptions::default(),
+                        )
+                        .await?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    // =========================================================================
+    // GitHub / GitLab Pull Requests & Code Review
+    // =========================================================================
+
+    pub async fn detect_hosting_provider(&self, repo_root: &Path) -> GitResult<HostingRemoteInfo> {
+        let remotes = self.list_remotes(repo_root).await?;
+        let chosen = remotes
+            .iter()
+            .find(|r| r.name == "origin")
+            .or_else(|| remotes.first());
+        let Some(remote) = chosen else {
+            return Ok(HostingRemoteInfo {
+                provider: HostingProviderKind::Unknown,
+                host: String::new(),
+                owner: String::new(),
+                repo: String::new(),
+                project_path: String::new(),
+                remote_url: String::new(),
+                has_cli_token: false,
+            });
+        };
+        let mut info = parse_hosting_remote_url(&remote.fetch_url);
+        if info.provider == HostingProviderKind::Github {
+            info.has_cli_token = detect_gh_cli_token().await.is_some();
+        }
+        Ok(info)
+    }
+
+    pub async fn list_pull_requests(
+        &self,
+        repo_root: &Path,
+        state: Option<&str>,
+        token: Option<&str>,
+    ) -> GitResult<Vec<PullRequestSummary>> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        list_pull_requests_api(&info, state.unwrap_or("open"), token).await
+    }
+
+    pub async fn get_pull_request_detail(
+        &self,
+        repo_root: &Path,
+        number: u64,
+        token: Option<&str>,
+    ) -> GitResult<PullRequestDetail> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        get_pull_request_detail_api(&info, number, token).await
+    }
+
+    pub async fn create_pull_request(
+        &self,
+        repo_root: &Path,
+        title: &str,
+        body: &str,
+        head_branch: &str,
+        base_branch: &str,
+        draft: bool,
+        token: Option<&str>,
+    ) -> GitResult<PullRequestSummary> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        create_pull_request_api(&info, title, body, head_branch, base_branch, draft, token).await
+    }
+
+    pub async fn submit_pr_review(
+        &self,
+        repo_root: &Path,
+        number: u64,
+        event: &str,
+        body: &str,
+        token: Option<&str>,
+    ) -> GitResult<()> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        submit_pr_review_api(&info, number, event, body, token).await
+    }
+
+    pub async fn merge_pull_request(
+        &self,
+        repo_root: &Path,
+        number: u64,
+        method: &str,
+        token: Option<&str>,
+    ) -> GitResult<()> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        merge_pull_request_api(&info, number, method, token).await
+    }
+
+    pub async fn checkout_pr_branch(
+        &self,
+        repo_root: &Path,
+        number: u64,
+        head_branch: Option<&str>,
+    ) -> GitResult<String> {
+        let info = self.detect_hosting_provider(repo_root).await?;
+        let remotes = self.list_remotes(repo_root).await?;
+        let remote_name = remotes
+            .iter()
+            .find(|r| r.name == "origin")
+            .or_else(|| remotes.first())
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "origin".to_string());
+
+        let local_branch = head_branch
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("pr-{}-{}", number, s.replace('/', "-")))
+            .unwrap_or_else(|| format!("pr-{}", number));
+
+        let refspec = pr_fetch_refspec(&info.provider, number, &local_branch);
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let out_branch = local_branch.clone();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["fetch", &remote_name, &refspec, "--force"],
+                        CommandOptions::network(),
+                    )
+                    .await?;
+                runner
+                    .exec(
+                        Some(&root),
+                        ["checkout", &local_branch],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok::<(), GitError>(())
+            })
+            .await?;
+
+        Ok(out_branch)
+    }
+
+    // =========================================================================
+    // Hardening: Stale .git/index.lock Recovery
+    // =========================================================================
+
+    pub async fn clear_index_lock(&self, repo_root: &Path) -> GitResult<bool> {
+        let git_dir = self.runner.resolve_git_dir(repo_root).await?;
+        let lock_path = git_dir.join("index.lock");
+        if lock_path.exists() {
+            tokio::fs::remove_file(&lock_path).await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     pub async fn merge_branch(
