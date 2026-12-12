@@ -65,7 +65,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
       >
         <div className="modal-header">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <AlertTriangle size={15} color="#f85149" />
+            <AlertTriangle size={15} color="var(--red)" />
             <span>3-Way Merge Conflict Solver — {details.filePath}</span>
           </span>
           <button type="button" className="btn btn-xs btn-icon" onClick={onClose}>
@@ -138,7 +138,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
             {/* Left: Ours */}
             <div className="conflict-column">
               <div className="pane-header">
-                <span style={{ color: "#7ee787" }}>Ours (Current Branch / HEAD)</span>
+                <span style={{ color: "var(--green)" }}>Ours (Current Branch / HEAD)</span>
                 <button
                   type="button"
                   className="btn btn-xs"
@@ -156,7 +156,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
             {/* Center: Editable Merged Result */}
             <div className="conflict-column" style={{ borderColor: "var(--accent)" }}>
               <div className="pane-header">
-                <span style={{ color: "#93c5fd" }}>Merged Output (Editable)</span>
+                <span style={{ color: "var(--accent)" }}>Merged Output (Editable)</span>
                 {hasRemainingMarkers ? (
                   <span style={{ color: "var(--amber)", fontSize: 11 }}>
                     Contains conflict markers
@@ -190,7 +190,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
             {/* Right: Theirs */}
             <div className="conflict-column">
               <div className="pane-header">
-                <span style={{ color: "#d2a8ff" }}>Theirs (Incoming Branch)</span>
+                <span style={{ color: "var(--purple)" }}>Theirs (Incoming Branch)</span>
                 <button
                   type="button"
                   className="btn btn-xs"

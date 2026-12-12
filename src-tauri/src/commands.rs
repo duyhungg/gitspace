@@ -300,11 +300,27 @@ pub async fn create_branch(
     name: String,
     start_point: Option<String>,
     checkout: bool,
+    note: Option<String>,
 ) -> GitResult<RepositorySummary> {
     let engine = state.engine()?;
     let root = Path::new(&repo_path);
     engine
-        .create_branch(root, &name, start_point.as_deref(), checkout)
+        .create_branch(root, &name, start_point.as_deref(), checkout, note.as_deref())
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn set_branch_note(
+    state: State<'_, AppState>,
+    repo_path: String,
+    branch_name: String,
+    note: Option<String>,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .set_branch_note(root, &branch_name, note.as_deref())
         .await?;
     engine.open_repository(root).await
 }

@@ -15,6 +15,7 @@ import {
   LayoutGrid,
   Plus,
   RefreshCw,
+  StickyNote,
   Tag,
   Trash2,
 } from "lucide-react";
@@ -71,6 +72,7 @@ interface SidebarProps {
   onMergeBranch: (sourceBranch: string) => void;
   onRebaseOnto: (upstreamBranch: string) => void;
   onRenameBranch: (oldName: string) => void;
+  onOpenBranchNote: (branch: BranchItem) => void;
   onDeleteBranch: (name: string) => void;
   onOpenBranchModal: () => void;
   onOpenTagModal: () => void;
@@ -96,6 +98,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onMergeBranch,
   onRebaseOnto,
   onRenameBranch,
+  onOpenBranchNote,
   onDeleteBranch,
   onOpenBranchModal,
   onOpenTagModal,
@@ -121,6 +124,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     x: number;
     y: number;
     items: ContextMenuEntry[];
+  } | null>(null);
+  const [hoveredNote, setHoveredNote] = useState<{
+    branchName: string;
+    note: string;
+    x: number;
+    y: number;
   } | null>(null);
 
   const dirtyCount =
@@ -179,6 +188,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
     if (!isRemote) {
       items.push({ id: "sep1", separator: true });
+      items.push({
+        id: "note",
+        label: branch.note ? "Edit Branch Note…" : "Add Branch Note…",
+        onClick: () => onOpenBranchNote(branch),
+      });
       items.push({
         id: "rename",
         label: "Rename Branch…",
@@ -249,11 +263,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
               key={branch.name}
               className="sidebar-item"
               style={{ paddingLeft: 8 + depth * 12 }}
-              title={`${branch.name} (${branch.shortOid}) — Double-click to checkout`}
+              title={
+                branch.note
+                  ? undefined
+                  : `${branch.name} (${branch.shortOid}) — Double-click to checkout`
+              }
+              onMouseEnter={(e) => {
+                if (!isRemote && branch.note) {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const maxY = Math.max(12, window.innerHeight - 220);
+                  setHoveredNote({
+                    branchName: branch.name,
+                    note: branch.note,
+                    x: rect.right + 8,
+                    y: Math.min(rect.top, maxY),
+                  });
+                } else {
+                  setHoveredNote(null);
+                }
+              }}
+              onMouseLeave={() => setHoveredNote(null)}
               onDoubleClick={() =>
                 !isBusy && onCheckoutBranch(branch.name, isRemote)
               }
-              onContextMenu={(e) => openBranchContextMenu(e, branch, isRemote)}
+              onContextMenu={(e) => {
+                setHoveredNote(null);
+                openBranchContextMenu(e, branch, isRemote);
+              }}
             >
               <span className="sidebar-item-left">
                 <GitBranch
@@ -316,18 +352,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </>
                 )}
                 {!isRemote && (
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-icon"
-                    disabled={isBusy}
-                    title="Rename branch"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRenameBranch(branch.name);
-                    }}
-                  >
-                    <Edit3 size={10} />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-icon"
+                      disabled={isBusy}
+                      title={branch.note ? "Edit branch note" : "Add branch note"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenBranchNote(branch);
+                      }}
+                    >
+                      <StickyNote
+                        size={10}
+                        color={branch.note ? "var(--amber)" : undefined}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-icon"
+                      disabled={isBusy}
+                      title="Rename branch"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRenameBranch(branch.name);
+                      }}
+                    >
+                      <Edit3 size={10} />
+                    </button>
+                  </>
                 )}
                 {!isRemote && !branch.isCurrent && (
                   <button
@@ -672,6 +725,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span style={{ fontSize: 10, opacity: 0.6 }}>{sub.shortOid}</span>
             </div>
           ))}
+        </div>
+      )}
+
+      {hoveredNote && (
+        <div
+          className="branch-note-popover"
+          style={{ left: hoveredNote.x, top: hoveredNote.y }}
+        >
+          <div className="branch-note-popover-header">
+            <StickyNote size={12} color="var(--amber)" style={{ flexShrink: 0 }} />
+            <span>{hoveredNote.branchName}</span>
+          </div>
+          <div className="branch-note-popover-body">{hoveredNote.note}</div>
         </div>
       )}
 

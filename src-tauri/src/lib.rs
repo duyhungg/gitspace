@@ -31,6 +31,7 @@ pub fn run() {
             commands::create_commit,
             commands::checkout_ref,
             commands::create_branch,
+            commands::set_branch_note,
             commands::delete_branch,
             commands::rename_branch,
             commands::merge_branch,

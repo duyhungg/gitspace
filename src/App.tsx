@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FolderGit2, FolderOpen, GitFork } from "lucide-react";
 import {
+  BranchNoteModal,
   CloneOrInitModal,
   CommandPaletteModal,
   CreateBranchModal,
@@ -79,6 +80,7 @@ type ActiveModal =
   | null
   | { kind: "clone-init" }
   | { kind: "branch"; startPoint: string | null }
+  | { kind: "branch-note"; branchName: string; initialNote: string | null }
   | { kind: "tag"; targetOid: string | null }
   | { kind: "stash" }
   | { kind: "pull" }
@@ -941,6 +943,13 @@ export const App: React.FC = () => {
                   await refreshRepo(activeRepo.rootPath);
                 });
               }}
+              onOpenBranchNote={(branch) =>
+                setActiveModal({
+                  kind: "branch-note",
+                  branchName: branch.name,
+                  initialNote: branch.note,
+                })
+              }
               onDeleteBranch={(name) => {
                 if (!window.confirm(`Delete local branch '${name}'?`)) return;
                 void runAction(async () => {
@@ -1575,17 +1584,39 @@ export const App: React.FC = () => {
           currentBranch={activeRepo.status.branch.head}
           isBusy={isBusy}
           onClose={() => setActiveModal(null)}
-          onCreate={(name, startPoint, checkout) =>
+          onCreate={(name, startPoint, checkout, note) =>
             void runAction(async () => {
               await gitApi.createBranch(
                 activeRepo.rootPath,
                 name,
                 startPoint,
-                checkout
+                checkout,
+                note
               );
               await refreshRepo(activeRepo.rootPath);
               setActiveModal(null);
               showToast(`Created branch ${name}`);
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "branch-note" && activeRepo && (
+        <BranchNoteModal
+          branchName={activeModal.branchName}
+          initialNote={activeModal.initialNote}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onSave={(branchName, note) =>
+            void runAction(async () => {
+              await gitApi.setBranchNote(activeRepo.rootPath, branchName, note);
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast(
+                note
+                  ? `Saved note for ${branchName}`
+                  : `Cleared note for ${branchName}`
+              );
             })
           }
         />

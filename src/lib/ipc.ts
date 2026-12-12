@@ -60,11 +60,11 @@ const DEMO_SUMMARY: RepositorySummary = {
     conflicted: [],
   },
   branches: [
-    { name: "main", isCurrent: true, isRemote: false, upstream: "origin/main", shortOid: "9f4b2c1" },
-    { name: "feature/smart-layout", isCurrent: false, isRemote: false, upstream: null, shortOid: "7a1d0e8" },
-    { name: "feature/conflict-solver", isCurrent: false, isRemote: false, upstream: null, shortOid: "3e8a42c" },
-    { name: "origin/main", isCurrent: false, isRemote: true, upstream: null, shortOid: "4c8e11b" },
-    { name: "origin/feature/smart-layout", isCurrent: false, isRemote: true, upstream: null, shortOid: "7a1d0e8" },
+    { name: "main", isCurrent: true, isRemote: false, upstream: "origin/main", shortOid: "9f4b2c1", note: null },
+    { name: "feature/smart-layout", isCurrent: false, isRemote: false, upstream: null, shortOid: "7a1d0e8", note: "- Added Smart All-In-One layout\n- Fixed sidebar hover jump" },
+    { name: "feature/conflict-solver", isCurrent: false, isRemote: false, upstream: null, shortOid: "3e8a42c", note: null },
+    { name: "origin/main", isCurrent: false, isRemote: true, upstream: null, shortOid: "4c8e11b", note: null },
+    { name: "origin/feature/smart-layout", isCurrent: false, isRemote: true, upstream: null, shortOid: "7a1d0e8", note: null },
   ],
   tags: [
     { name: "v0.2.0", shortOid: "9f4b2c1", message: "Full SmartGit + SourceTree feature set", timestamp: Math.floor(Date.now() / 1000) - 900 },
@@ -460,7 +460,8 @@ export const gitApi = {
     repoPath: string,
     name: string,
     startPoint: string | null,
-    checkout: boolean
+    checkout: boolean,
+    note: string | null = null
   ): Promise<RepositorySummary> {
     if (!isTauri()) return structuredClone(DEMO_SUMMARY);
     return call<RepositorySummary>("create_branch", {
@@ -468,6 +469,25 @@ export const gitApi = {
       name,
       startPoint,
       checkout,
+      note,
+    });
+  },
+
+  async setBranchNote(
+    repoPath: string,
+    branchName: string,
+    note: string | null
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) {
+      const next = structuredClone(DEMO_SUMMARY);
+      const b = next.branches.find((item) => !item.isRemote && item.name === branchName);
+      if (b) b.note = note?.trim() || null;
+      return next;
+    }
+    return call<RepositorySummary>("set_branch_note", {
+      repoPath,
+      branchName,
+      note,
     });
   },
 

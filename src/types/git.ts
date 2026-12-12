@@ -46,6 +46,7 @@ export interface BranchItem {
   isRemote: boolean;
   upstream: string | null;
   shortOid: string;
+  note: string | null;
 }
 
 export interface TagItem {

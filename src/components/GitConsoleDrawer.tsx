@@ -17,9 +17,9 @@ export const GitConsoleDrawer: React.FC<GitConsoleDrawerProps> = ({
 }) => {
   return (
     <div className="console-drawer">
-      <div className="pane-header" style={{ background: "#0d1117" }}>
+      <div className="pane-header" style={{ background: "var(--bg-console-header)" }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <Terminal size={12} color="#58a6ff" />
+          <Terminal size={12} color="var(--accent)" />
           <span>Git Command Output Log ({entries.length})</span>
         </span>
         <div style={{ display: "flex", gap: 5 }}>
@@ -54,20 +54,20 @@ export const GitConsoleDrawer: React.FC<GitConsoleDrawerProps> = ({
                 </span>
                 <span
                   style={{
-                    color: entry.success ? "#3fb950" : "#f85149",
+                    color: entry.success ? "var(--green)" : "var(--red)",
                     fontWeight: 700,
                     flexShrink: 0,
                   }}
                 >
                   {entry.success ? "OK" : `ERR(${entry.exitCode ?? "?"})`}
                 </span>
-                <span style={{ color: "#8b949e", width: 52, flexShrink: 0 }}>
+                <span style={{ color: "var(--text-secondary)", width: 52, flexShrink: 0 }}>
                   {entry.durationMs}ms
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ color: "#e6edf3" }}>{entry.command}</div>
+                  <div style={{ color: "var(--text-primary)" }}>{entry.command}</div>
                   {entry.stderr && (
-                    <div style={{ color: entry.success ? "#8b949e" : "#ffa198", whiteSpace: "pre-wrap" }}>
+                    <div style={{ color: entry.success ? "var(--text-secondary)" : "var(--red)", whiteSpace: "pre-wrap" }}>
                       {entry.stderr}
                     </div>
                   )}

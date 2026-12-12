@@ -352,7 +352,7 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
                 ) : (
                   <ChevronDown size={13} />
                 )}
-                <Folder size={13} color="#58a6ff" />
+                <Folder size={13} color="var(--accent)" />
                 <span>{sub.name}</span>
               </div>
               {!isCollapsed && renderTreeNode(sub, depth + 1)}

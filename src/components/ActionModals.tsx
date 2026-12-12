@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Command, FolderOpen, Plus, Trash2, X } from "lucide-react";
+import { Command, FolderOpen, Plus, StickyNote, Trash2, X } from "lucide-react";
 import { gitApi } from "../lib/ipc";
 import type { GitIdentity, RepositorySummary } from "../types/git";
 
@@ -145,11 +145,17 @@ export const CreateBranchModal: React.FC<{
   currentBranch: string;
   isBusy: boolean;
   onClose: () => void;
-  onCreate: (name: string, startPoint: string | null, checkout: boolean) => void;
+  onCreate: (
+    name: string,
+    startPoint: string | null,
+    checkout: boolean,
+    note: string | null
+  ) => void;
 }> = ({ initialStartPoint, currentBranch, isBusy, onClose, onCreate }) => {
   const [name, setName] = useState("");
   const [startPoint, setStartPoint] = useState(initialStartPoint ?? "");
   const [checkout, setCheckout] = useState(true);
+  const [note, setNote] = useState("");
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -182,6 +188,16 @@ export const CreateBranchModal: React.FC<{
               onChange={(e) => setStartPoint(e.target.value)}
             />
           </label>
+          <label className="form-label">
+            <span>Branch Note (optional — what you plan to do or changed)</span>
+            <textarea
+              className="commit-textarea"
+              style={{ minHeight: 76, fontFamily: "var(--font-sans)", lineHeight: 1.45 }}
+              placeholder={"- Implement login UI\n- Fix dark/light theme contrast"}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
           <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
             <input
               type="checkbox"
@@ -200,11 +216,129 @@ export const CreateBranchModal: React.FC<{
             className="btn btn-primary"
             disabled={isBusy || !name.trim()}
             onClick={() =>
-              onCreate(name.trim(), startPoint.trim() || null, checkout)
+              onCreate(
+                name.trim(),
+                startPoint.trim() || null,
+                checkout,
+                note.trim() || null
+              )
             }
           >
             Create Branch
           </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 2b. Branch Note Modal (git config branch.<name>.description)
+// ============================================================================
+
+export const BranchNoteModal: React.FC<{
+  branchName: string;
+  initialNote: string | null;
+  isBusy: boolean;
+  onClose: () => void;
+  onSave: (branchName: string, note: string | null) => void;
+}> = ({ branchName, initialNote, isBusy, onClose, onSave }) => {
+  const [note, setNote] = useState(initialNote ?? "");
+
+  const appendPrefix = (prefix: string) => {
+    setNote((prev) => {
+      if (!prev.trim()) return prefix;
+      return prev.endsWith("\n") ? `${prev}${prefix}` : `${prev}\n${prefix}`;
+    });
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+            <StickyNote size={14} color="var(--amber)" style={{ flexShrink: 0 }} />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              Branch Note — {branchName}
+            </span>
+          </span>
+          <button type="button" className="btn btn-xs btn-icon" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+        <div className="modal-body">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+              Document what was done on this branch (stored in local Git config):
+            </span>
+            <div className="conventional-chips">
+              <button
+                type="button"
+                className="chip"
+                onClick={() => appendPrefix("- [x] ")}
+              >
+                + Done
+              </button>
+              <button
+                type="button"
+                className="chip"
+                onClick={() => appendPrefix("- [ ] ")}
+              >
+                + Todo
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            className="commit-textarea"
+            style={{
+              minHeight: 160,
+              fontFamily: "var(--font-sans)",
+              fontSize: 12.5,
+              lineHeight: 1.5,
+            }}
+            placeholder={"Write notes about changes, tasks completed, or reminders for this branch…\n\nExample:\n- [x] Fix light mode modal footer\n- [x] Add branch notes support"}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isBusy) {
+                e.preventDefault();
+                onSave(branchName, note.trim() || null);
+              }
+            }}
+            autoFocus
+          />
+          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+            Tip: Press ⌘Enter / Ctrl+Enter to save. Saved locally to{" "}
+            <code>branch.{branchName}.description</code>.
+          </div>
+        </div>
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <div>
+            {initialNote && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={isBusy}
+                onClick={() => onSave(branchName, null)}
+              >
+                Clear Note
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={isBusy}
+              onClick={() => onSave(branchName, note.trim() || null)}
+            >
+              Save Note
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -515,7 +649,7 @@ export const PushModal: React.FC<{
               alignItems: "center",
               gap: 6,
               cursor: "pointer",
-              color: forceWithLease ? "#ffa198" : undefined,
+              color: forceWithLease ? "var(--red)" : undefined,
             }}
           >
             <input
@@ -750,7 +884,7 @@ export const CommandPaletteModal: React.FC<{
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-            <Command size={14} color="#3b82f6" />
+            <Command size={14} color="var(--accent)" />
             <span>Quick Command Palette</span>
           </span>
           <button type="button" className="btn btn-xs btn-icon" onClick={onClose}>

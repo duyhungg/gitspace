@@ -281,6 +281,11 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
       }
     }
 
+    const appBg =
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--bg-app")
+        .trim() || "#0d1117";
+
     for (let rowIdx = startRow; rowIdx < endRow; rowIdx++) {
       const commit = commits[rowIdx];
       if (!commit) continue;
@@ -292,7 +297,7 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
 
       ctx.beginPath();
       ctx.arc(cx, cy, isMerge ? 4.8 : 3.8, 0, Math.PI * 2);
-      ctx.fillStyle = isMerge ? "var(--bg-app)" : color;
+      ctx.fillStyle = isMerge ? appBg : color;
       ctx.fill();
       ctx.lineWidth = 2.1;
       ctx.strokeStyle = color;

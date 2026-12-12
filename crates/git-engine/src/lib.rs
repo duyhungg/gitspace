@@ -50,6 +50,7 @@ pub struct BranchItem {
     pub is_remote: bool,
     pub upstream: Option<String>,
     pub short_oid: String,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,9 +279,8 @@ impl GitEngine {
     }
 
     pub async fn list_branches(&self, repo_root: &Path) -> GitResult<Vec<BranchItem>> {
-        let out = self
-            .runner
-            .exec(
+        let (out, notes_out) = tokio::try_join!(
+            self.runner.exec(
                 Some(repo_root),
                 [
                     "for-each-ref",
@@ -289,8 +289,43 @@ impl GitEngine {
                     "refs/remotes",
                 ],
                 CommandOptions::read_only(),
-            )
-            .await?;
+            ),
+            self.runner.exec(
+                Some(repo_root),
+                [
+                    "config",
+                    "--local",
+                    "--null",
+                    "--get-regexp",
+                    r"^branch\..*\.description$",
+                ],
+                CommandOptions {
+                    read_only: true,
+                    allowed_exit_codes: vec![0, 1],
+                    ..CommandOptions::default()
+                },
+            ),
+        )?;
+
+        let mut notes_map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let notes_raw = notes_out.stdout_lossy();
+        for entry in notes_raw.split('\0') {
+            if entry.is_empty() {
+                continue;
+            }
+            if let Some((key, val)) = entry.split_once('\n') {
+                if let Some(branch_name) = key
+                    .strip_prefix("branch.")
+                    .and_then(|s| s.strip_suffix(".description"))
+                {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        notes_map.insert(branch_name.to_string(), trimmed.to_string());
+                    }
+                }
+            }
+        }
 
         let text = out.stdout_lossy();
         let mut branches = Vec::new();
@@ -308,12 +343,19 @@ impl GitEngine {
                 continue;
             }
             let full_ref = cols[2];
+            let is_remote = full_ref.starts_with("refs/remotes/");
+            let note = if is_remote {
+                None
+            } else {
+                notes_map.get(&name).cloned()
+            };
             branches.push(BranchItem {
                 name,
                 is_current: cols[0] == "*",
-                is_remote: full_ref.starts_with("refs/remotes/"),
+                is_remote,
                 upstream: (!cols[3].is_empty()).then(|| cols[3].to_string()),
                 short_oid: cols[4].to_string(),
+                note,
             });
         }
 
@@ -896,6 +938,7 @@ impl GitEngine {
         name: &str,
         start_point: Option<&str>,
         checkout: bool,
+        note: Option<&str>,
     ) -> GitResult<()> {
         let branch_name = name.trim().to_string();
         if branch_name.is_empty() {
@@ -904,13 +947,14 @@ impl GitEngine {
         let root = repo_root.to_path_buf();
         let runner = self.runner.clone();
         let start = start_point.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let note_text = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
         self.queues
             .run_exclusive(repo_root, move || async move {
                 let mut args = if checkout {
-                    vec!["checkout".to_string(), "-b".to_string(), branch_name]
+                    vec!["checkout".to_string(), "-b".to_string(), branch_name.clone()]
                 } else {
-                    vec!["branch".to_string(), branch_name]
+                    vec!["branch".to_string(), branch_name.clone()]
                 };
                 if let Some(sp) = start {
                     args.push(sp);
@@ -918,6 +962,58 @@ impl GitEngine {
                 runner
                     .exec(Some(&root), args, CommandOptions::default())
                     .await?;
+                if let Some(desc) = note_text {
+                    let key = format!("branch.{branch_name}.description");
+                    runner
+                        .exec(
+                            Some(&root),
+                            ["config", "--local", &key, &desc],
+                            CommandOptions::default(),
+                        )
+                        .await?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn set_branch_note(
+        &self,
+        repo_root: &Path,
+        branch_name: &str,
+        note: Option<&str>,
+    ) -> GitResult<()> {
+        let bname = branch_name.trim().to_string();
+        if bname.is_empty() {
+            return Err(GitError::ParseError("Branch name cannot be empty".to_string()));
+        }
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let note_text = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let key = format!("branch.{bname}.description");
+                if let Some(desc) = note_text {
+                    runner
+                        .exec(
+                            Some(&root),
+                            ["config", "--local", &key, &desc],
+                            CommandOptions::default(),
+                        )
+                        .await?;
+                } else {
+                    runner
+                        .exec(
+                            Some(&root),
+                            ["config", "--local", "--unset", &key],
+                            CommandOptions {
+                                allowed_exit_codes: vec![0, 5],
+                                ..CommandOptions::default()
+                            },
+                        )
+                        .await?;
+                }
                 Ok(())
             })
             .await
