@@ -793,7 +793,7 @@ textarea {
 .toast-viewport {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  top: 14px;
   z-index: 320;
   display: flex;
   flex-direction: column;
@@ -855,7 +855,7 @@ textarea {
 @keyframes toastSlideIn {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.98);
+    transform: translateY(-8px) scale(0.98);
   }
   to {
     opacity: 1;
