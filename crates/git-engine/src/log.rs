@@ -182,25 +182,45 @@ fn allocate_swimlanes(
 
         // Place parents into lanes and emit outgoing edges from `commit_lane`
         for (p_idx, parent_oid) in parents.iter().enumerate() {
-            // Does another lane already track this parent? If so, merge directly into that lane!
+            // Does another lane already track this parent?
             if let Some(existing_lane) = lanes.iter().position(|slot| {
                 slot.as_ref()
                     .map(|s| &s.expected_oid == parent_oid)
                     .unwrap_or(false)
             }) {
-                let edge_color = if p_idx == 0 {
-                    commit_color
+                if p_idx == 0 && existing_lane > commit_lane && lanes[commit_lane].is_none() {
+                    // Keep the primary trunk anchored on the leftmost lane (`commit_lane`)
+                    // and curve the right-hand converging lane smoothly back into `commit_lane`.
+                    lanes[existing_lane] = None;
+                    lanes[commit_lane] = Some(LaneSlot {
+                        expected_oid: parent_oid.clone(),
+                        color_index: commit_color,
+                    });
+                    for edge in &mut edges_to_next_row {
+                        if edge.from_lane == existing_lane && edge.to_lane == existing_lane {
+                            edge.to_lane = commit_lane;
+                        }
+                    }
+                    edges_to_next_row.push(GraphEdge {
+                        from_lane: commit_lane,
+                        to_lane: commit_lane,
+                        color_index: commit_color,
+                    });
                 } else {
-                    lanes[existing_lane]
-                        .as_ref()
-                        .map(|s| s.color_index)
-                        .unwrap_or(commit_color)
-                };
-                edges_to_next_row.push(GraphEdge {
-                    from_lane: commit_lane,
-                    to_lane: existing_lane,
-                    color_index: edge_color,
-                });
+                    let edge_color = if p_idx == 0 {
+                        commit_color
+                    } else {
+                        lanes[existing_lane]
+                            .as_ref()
+                            .map(|s| s.color_index)
+                            .unwrap_or(commit_color)
+                    };
+                    edges_to_next_row.push(GraphEdge {
+                        from_lane: commit_lane,
+                        to_lane: existing_lane,
+                        color_index: edge_color,
+                    });
+                }
             } else if p_idx == 0 && lanes[commit_lane].is_none() {
                 // First parent continues straight down `commit_lane`
                 lanes[commit_lane] = Some(LaneSlot {
