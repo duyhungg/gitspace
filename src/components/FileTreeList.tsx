@@ -1,10 +1,17 @@
 import React, { useMemo, useState } from "react";
 import {
+  AlertTriangle,
+  ArrowRightLeft,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileCode2,
   Folder,
+  HelpCircle,
   History,
+  Minus,
+  Pencil,
+  Plus,
   RotateCcw,
   Wrench,
 } from "lucide-react";
@@ -19,23 +26,60 @@ export interface FileEntryItem {
 
 export function statusBadge(kind: FileChangeKind): {
   label: string;
+  title: string;
   className: string;
+  icon: React.ReactNode;
 } {
   switch (kind) {
     case "added":
-      return { label: "A", className: "status-pill status-added" };
+      return {
+        label: "A",
+        title: "Added",
+        className: "status-pill status-added",
+        icon: <Plus size={11} strokeWidth={2.4} />,
+      };
     case "deleted":
-      return { label: "D", className: "status-pill status-deleted" };
+      return {
+        label: "D",
+        title: "Deleted",
+        className: "status-pill status-deleted",
+        icon: <Minus size={11} strokeWidth={2.4} />,
+      };
     case "renamed":
-      return { label: "R", className: "status-pill status-renamed" };
+      return {
+        label: "R",
+        title: "Renamed",
+        className: "status-pill status-renamed",
+        icon: <ArrowRightLeft size={10} strokeWidth={2.2} />,
+      };
     case "copied":
-      return { label: "C", className: "status-pill status-renamed" };
+      return {
+        label: "C",
+        title: "Copied",
+        className: "status-pill status-renamed",
+        icon: <Copy size={10} strokeWidth={2.2} />,
+      };
     case "untracked":
-      return { label: "?", className: "status-pill status-untracked" };
+      return {
+        label: "?",
+        title: "Untracked",
+        className: "status-pill status-untracked",
+        icon: <HelpCircle size={11} strokeWidth={2.2} />,
+      };
     case "conflicted":
-      return { label: "!", className: "status-pill status-conflicted" };
+      return {
+        label: "!",
+        title: "Conflicted",
+        className: "status-pill status-conflicted",
+        icon: <AlertTriangle size={10} strokeWidth={2.2} />,
+      };
     default:
-      return { label: "M", className: "status-pill status-modified" };
+      return {
+        label: "M",
+        title: "Modified",
+        className: "status-pill status-modified",
+        icon: <Pencil size={10} strokeWidth={2.2} />,
+      };
   }
 }
 
@@ -251,7 +295,13 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
               : item.path
           }
         >
-          <span className={badge.className}>{badge.label}</span>
+          <span
+            className={badge.className}
+            title={badge.title}
+            aria-label={badge.title}
+          >
+            {badge.icon}
+          </span>
           <span>{displayName}</span>
         </span>
 

@@ -51,6 +51,7 @@ const STORAGE_RECENT_REPOS = "gitspace.recentRepos";
 const STORAGE_VIEW_MODE = "gitspace.viewMode";
 const STORAGE_DIFF_MODE = "gitspace.diffMode";
 const STORAGE_SIDEBAR_WIDTH = "gitspace.sidebarWidth";
+const STORAGE_SMART_SPLIT = "gitspace.smartSplitPct";
 const GRAPH_PAGE_SIZE = 300;
 
 function loadRecentRepos(): string[] {
@@ -107,6 +108,34 @@ export const App: React.FC = () => {
     return saved >= 190 && saved <= 440 ? saved : 248;
   });
   const isResizingSidebar = useRef(false);
+
+  const [smartSplitPct, setSmartSplitPct] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(STORAGE_SMART_SPLIT));
+    return saved >= 20 && saved <= 80 ? saved : 46;
+  });
+  const smartRightColRef = useRef<HTMLDivElement | null>(null);
+
+  const startSmartSplitResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = smartRightColRef.current;
+    if (!container) return;
+    const onMove = (moveEvent: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = Math.max(
+        20,
+        Math.min(80, ((moveEvent.clientY - rect.top) / rect.height) * 100)
+      );
+      setSmartSplitPct(pct);
+      localStorage.setItem(STORAGE_SMART_SPLIT, String(Math.round(pct)));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>(() => {
     const saved = localStorage.getItem(STORAGE_VIEW_MODE);
@@ -1279,7 +1308,6 @@ export const App: React.FC = () => {
               <div className="smartgit-standard-grid">
                 <div
                   style={{
-                    gridRow: "1 / span 2",
                     borderRight: "1px solid var(--border)",
                     minHeight: 0,
                   }}
@@ -1372,8 +1400,24 @@ export const App: React.FC = () => {
                   />
                 </div>
 
-                <div style={{ minHeight: 0, minWidth: 0 }}>
-                  <CommitGraphCanvas
+                <div
+                  ref={smartRightColRef}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    minHeight: 0,
+                    minWidth: 0,
+                    height: "100%",
+                  }}
+                >
+                  <div
+                    style={{
+                      flex: `0 0 ${smartSplitPct}%`,
+                      minHeight: 0,
+                      minWidth: 0,
+                    }}
+                  >
+                    <CommitGraphCanvas
                     compactJournalOnly
                     repoPath={activeRepo.rootPath}
                     commits={activeCommits}
@@ -1452,10 +1496,16 @@ export const App: React.FC = () => {
                     onOpenBlame={handleOpenBlame}
                     onOpenFileHistory={handleOpenFileHistory}
                   />
-                </div>
+                  </div>
 
-                <div style={{ minHeight: 0, minWidth: 0 }}>
-                  <DiffViewer
+                  <div
+                    className="row-resizer"
+                    title="Drag to resize"
+                    onMouseDown={startSmartSplitResize}
+                  />
+
+                  <div style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+                    <DiffViewer
                     repoPath={activeRepo.rootPath}
                     diff={selectedFile ? currentDiff : smartCommitDiff}
                     isStagedView={selectedFile?.staged ?? false}
@@ -1489,6 +1539,7 @@ export const App: React.FC = () => {
                       void gitApi.revealInFinder(activeRepo.rootPath, relPath)
                     }
                   />
+                  </div>
                 </div>
               </div>
             )}

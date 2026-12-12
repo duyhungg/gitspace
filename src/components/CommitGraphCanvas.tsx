@@ -113,6 +113,34 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const masterDetailRef = useRef<HTMLDivElement | null>(null);
+
+  const [historySplitPct, setHistorySplitPct] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("gitspace.historySplitPct"));
+    return saved >= 20 && saved <= 80 ? saved : 52;
+  });
+
+  const startHistorySplitResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = masterDetailRef.current;
+    if (!container) return;
+    const onMove = (moveEvent: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = Math.max(
+        20,
+        Math.min(80, ((moveEvent.clientY - rect.top) / rect.height) * 100)
+      );
+      setHistorySplitPct(pct);
+      localStorage.setItem("gitspace.historySplitPct", String(Math.round(pct)));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(500);
@@ -627,9 +655,18 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
   }
 
   return (
-    <div className="history-master-detail">
-      {graphMasterPane}
+    <div ref={masterDetailRef} className="history-master-detail">
+      <div style={{ flex: `0 0 ${historySplitPct}%`, minHeight: 0, minWidth: 0 }}>
+        {graphMasterPane}
+      </div>
 
+      <div
+        className="row-resizer"
+        title="Drag to resize"
+        onMouseDown={startHistorySplitResize}
+      />
+
+      <div style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
       {details ? (
         <div className="commit-inspector-grid">
           <div className="commit-inspector-meta">
@@ -786,6 +823,7 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
           Select or right-click a commit above to inspect diffs or rewrite history.
         </div>
       )}
+      </div>
     </div>
   );
 };

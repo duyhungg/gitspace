@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Archive, Trash2 } from "lucide-react";
+import { Archive, Pencil, Trash2 } from "lucide-react";
 import type { FileDiff, StashItem } from "../types/git";
 import { DiffViewer, type DiffDisplayMode } from "./DiffViewer";
 
@@ -89,7 +89,9 @@ export const StashInspectorPane: React.FC<StashInspectorPaneProps> = ({
               onClick={() => setSelectedIdx(idx)}
             >
               <span className="file-row-path">
-                <span className="status-pill status-modified">M</span>
+                <span className="status-pill status-modified" title="Modified" aria-label="Modified">
+                  <Pencil size={10} strokeWidth={2.2} />
+                </span>
                 <span>{d.newPath}</span>
               </span>
             </div>
