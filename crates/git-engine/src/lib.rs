@@ -256,7 +256,7 @@ impl GitEngine {
         let owned_paths = paths.to_vec();
 
         self.queues
-            .run_exclusive(&root, move || async move {
+            .run_exclusive(repo_root, move || async move {
                 let mut args = vec!["add".to_string(), "--".to_string()];
                 args.extend(owned_paths);
                 runner.exec(Some(&root), args, CommandOptions::default()).await?;
@@ -274,7 +274,7 @@ impl GitEngine {
         let owned_paths = paths.to_vec();
 
         self.queues
-            .run_exclusive(&root, move || async move {
+            .run_exclusive(repo_root, move || async move {
                 let mut args = vec![
                     "restore".to_string(),
                     "--staged".to_string(),
@@ -327,7 +327,7 @@ impl GitEngine {
         let runner = self.runner.clone();
 
         self.queues
-            .run_exclusive(&root, move || async move {
+            .run_exclusive(repo_root, move || async move {
                 let mut args = vec!["apply", "--cached", "--unidiff-zero"];
                 if unstage {
                     args.push("--reverse");
@@ -367,7 +367,7 @@ impl GitEngine {
         let msg = trimmed.to_string();
 
         self.queues
-            .run_exclusive(&root, move || async move {
+            .run_exclusive(repo_root, move || async move {
                 let mut args = vec!["commit", "-F", "-"];
                 if amend {
                     args.push("--amend");
