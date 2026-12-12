@@ -9,6 +9,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { FileChangeKind } from "../types/git";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 export interface FileEntryItem {
   path: string;
@@ -90,6 +91,9 @@ interface FileTreeListProps {
   onResolveConflict?: (item: FileEntryItem) => void;
   onOpenBlame?: (path: string) => void;
   onOpenFileHistory?: (path: string) => void;
+  onAddGitignore?: (pattern: string) => void;
+  onOpenInEditor?: (path: string) => void;
+  onRevealInFinder?: (path: string) => void;
 }
 
 export const FileTreeList: React.FC<FileTreeListProps> = ({
@@ -105,10 +109,18 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
   onResolveConflict,
   onOpenBlame,
   onOpenFileHistory,
+  onAddGitignore,
+  onOpenInEditor,
+  onRevealInFinder,
 }) => {
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>(
     {}
   );
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    item: FileEntryItem;
+  } | null>(null);
 
   const filtered = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -122,7 +134,100 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
     setCollapsedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
   };
 
-  const renderFileRow = (item: FileEntryItem, displayName: string, depth: number) => {
+  const buildContextMenuEntries = (item: FileEntryItem): ContextMenuEntry[] => {
+    const entries: ContextMenuEntry[] = [];
+    if (onPrimaryAction && primaryActionLabel) {
+      entries.push({
+        id: "primary",
+        label: `${primaryActionLabel} '${item.path.split("/").pop()}'`,
+        onClick: () => onPrimaryAction(item),
+      });
+    }
+    if (item.kind === "conflicted" && onResolveConflict) {
+      entries.push({
+        id: "resolve",
+        label: "Open 3-Way Conflict Solver…",
+        onClick: () => onResolveConflict(item),
+      });
+    }
+    if (onOpenInEditor) {
+      entries.push({
+        id: "editor",
+        label: "Open in Code Editor (VS Code / Cursor)",
+        onClick: () => onOpenInEditor(item.path),
+      });
+    }
+    if (onRevealInFinder) {
+      entries.push({
+        id: "reveal",
+        label: "Reveal in Finder / Explorer",
+        onClick: () => onRevealInFinder(item.path),
+      });
+    }
+    if (onOpenBlame && item.kind !== "untracked" && item.kind !== "added") {
+      entries.push({
+        id: "blame",
+        label: "Git Blame…",
+        onClick: () => onOpenBlame(item.path),
+      });
+    }
+    if (onOpenFileHistory && item.kind !== "untracked") {
+      entries.push({
+        id: "history",
+        label: "File Commit History",
+        onClick: () => onOpenFileHistory(item.path),
+      });
+    }
+    if (onAddGitignore) {
+      const parts = item.path.split("/");
+      const base = parts[parts.length - 1] ?? item.path;
+      const dotIdx = base.lastIndexOf(".");
+      const ext = dotIdx > 0 ? base.slice(dotIdx) : null;
+      const topDir = parts.length > 1 ? `${parts[0]}/` : null;
+
+      entries.push({ id: "sep-ig", separator: true });
+      entries.push({
+        id: "ig-exact",
+        label: `Ignore '${item.path}'`,
+        onClick: () => onAddGitignore(item.path),
+      });
+      if (ext) {
+        entries.push({
+          id: "ig-ext",
+          label: `Ignore all '*${ext}' files`,
+          onClick: () => onAddGitignore(`*${ext}`),
+        });
+      }
+      if (topDir) {
+        entries.push({
+          id: "ig-dir",
+          label: `Ignore directory '${topDir}'`,
+          onClick: () => onAddGitignore(topDir),
+        });
+      }
+    }
+    if (onDiscard) {
+      entries.push({ id: "sep-disc", separator: true });
+      entries.push({
+        id: "discard",
+        label: "Discard Changes…",
+        danger: true,
+        onClick: () => onDiscard(item),
+      });
+    }
+    entries.push({
+      id: "copy-path",
+      label: "Copy Relative Path",
+      onClick: () => void navigator.clipboard?.writeText(item.path),
+    });
+    return entries;
+  };
+
+  const renderFileRow = (
+    item: FileEntryItem,
+    displayName: string,
+    depth: number
+  ) => {
     const badge = statusBadge(item.kind);
     const isSelected = selectedPath === item.path;
 
@@ -132,8 +237,20 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
         className={`file-row ${isSelected ? "selected" : ""}`}
         style={{ paddingLeft: 7 + depth * 14 }}
         onClick={() => onSelect(item)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onSelect(item);
+          setCtxMenu({ x: e.clientX, y: e.clientY, item });
+        }}
       >
-        <span className="file-row-path" title={item.originalPath ? `${item.originalPath} → ${item.path}` : item.path}>
+        <span
+          className="file-row-path"
+          title={
+            item.originalPath
+              ? `${item.originalPath} → ${item.path}`
+              : item.path
+          }
+        >
           <span className={badge.className}>{badge.label}</span>
           <span>{displayName}</span>
         </span>
@@ -144,7 +261,6 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
               type="button"
               className="btn btn-xs btn-danger"
               disabled={isBusy}
-              title="Open 3-Way Merge Conflict Resolver"
               onClick={(e) => {
                 e.stopPropagation();
                 onResolveConflict(item);
@@ -253,7 +369,13 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
 
   if (filtered.length === 0) {
     return (
-      <div style={{ padding: "10px 12px", color: "var(--text-muted)", fontSize: 11.5 }}>
+      <div
+        style={{
+          padding: "10px 12px",
+          color: "var(--text-muted)",
+          fontSize: 11.5,
+        }}
+      >
         {items.length === 0 ? "No files." : "No matching files."}
       </div>
     );
@@ -264,6 +386,15 @@ export const FileTreeList: React.FC<FileTreeListProps> = ({
       {treeMode
         ? renderTreeNode(tree, 0)
         : filtered.map((item) => renderFileRow(item, item.path, 0))}
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={buildContextMenuEntries(ctxMenu.item)}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
   );
 };

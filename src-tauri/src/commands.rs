@@ -3,11 +3,13 @@ use std::path::Path;
 use source_space_git_engine::diff::FileDiff;
 use source_space_git_engine::env::GitEnvironment;
 use source_space_git_engine::error::GitResult;
+use source_space_git_engine::extras::{ImageDiffPayload, LfsStatusPayload};
 use source_space_git_engine::inspect::{
     BlameLine, CommitDetails, ConflictFileDetails, ConflictResolution,
 };
 use source_space_git_engine::log::CommitGraphRow;
 use source_space_git_engine::ops::{GitIdentity, GraphQueryOptions, ResetMode};
+use source_space_git_engine::rebase::{RebaseCommitEntry, RebaseStepInput};
 use source_space_git_engine::runner::CommandLogEntry;
 use source_space_git_engine::status::RepoStatusSnapshot;
 use source_space_git_engine::RepositorySummary;
@@ -607,4 +609,153 @@ pub async fn update_submodules(
     let root = Path::new(&repo_path);
     engine.update_submodules(root).await?;
     engine.open_repository(root).await
+}
+
+// ============================================================================
+// v1.0 Power Tools: Interactive Rebase, .gitignore, Worktrees, LFS, Image Diff & OS Openers
+// ============================================================================
+
+#[tauri::command]
+pub async fn list_rebase_commits(
+    state: State<'_, AppState>,
+    repo_path: String,
+    base_oid: String,
+) -> GitResult<Vec<RebaseCommitEntry>> {
+    let engine = state.engine()?;
+    engine
+        .list_interactive_rebase_commits(Path::new(&repo_path), &base_oid)
+        .await
+}
+
+#[tauri::command]
+pub async fn run_interactive_rebase(
+    state: State<'_, AppState>,
+    repo_path: String,
+    base_oid: String,
+    steps: Vec<RebaseStepInput>,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .run_interactive_rebase(root, &base_oid, steps)
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn add_gitignore_rule(
+    state: State<'_, AppState>,
+    repo_path: String,
+    pattern: String,
+) -> GitResult<RepoStatusSnapshot> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.add_gitignore_rule(root, &pattern).await?;
+    engine.status(root).await
+}
+
+#[tauri::command]
+pub async fn add_worktree(
+    state: State<'_, AppState>,
+    repo_path: String,
+    worktree_path: String,
+    branch_name: String,
+    create_new_branch: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .add_worktree(root, &worktree_path, &branch_name, create_new_branch)
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn remove_worktree(
+    state: State<'_, AppState>,
+    repo_path: String,
+    worktree_path: String,
+    force: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.remove_worktree(root, &worktree_path, force).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn get_lfs_status(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<LfsStatusPayload> {
+    let engine = state.engine()?;
+    engine.lfs_status(Path::new(&repo_path)).await
+}
+
+#[tauri::command]
+pub async fn pull_lfs(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<LfsStatusPayload> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.lfs_pull(root).await?;
+    engine.lfs_status(root).await
+}
+
+#[tauri::command]
+pub async fn get_image_diff(
+    state: State<'_, AppState>,
+    repo_path: String,
+    file_path: String,
+    staged: bool,
+    commit_oid: Option<String>,
+) -> GitResult<Option<ImageDiffPayload>> {
+    let engine = state.engine()?;
+    engine
+        .image_diff_preview(
+            Path::new(&repo_path),
+            &file_path,
+            staged,
+            commit_oid.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn reveal_in_finder(
+    state: State<'_, AppState>,
+    repo_path: String,
+    file_path: Option<String>,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine.reveal_in_finder(Path::new(&repo_path), file_path.as_deref())
+}
+
+#[tauri::command]
+pub async fn open_in_terminal(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine.open_in_terminal(Path::new(&repo_path))
+}
+
+#[tauri::command]
+pub async fn open_in_editor(
+    state: State<'_, AppState>,
+    repo_path: String,
+    file_path: Option<String>,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine.open_in_editor(Path::new(&repo_path), file_path.as_deref())
+}
+
+#[tauri::command]
+pub async fn open_external_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine.open_external_url(&url)
 }

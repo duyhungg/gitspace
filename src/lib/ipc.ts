@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
+  AppUpdateInfo,
   BlameLine,
   CommandLogEntry,
   CommitDetails,
@@ -12,6 +13,10 @@ import type {
   GitEnvironment,
   GitIdentity,
   GraphQueryOptions,
+  ImageDiffPayload,
+  LfsStatusPayload,
+  RebaseCommitEntry,
+  RebaseStepInput,
   RepoChangedEvent,
   RepositorySummary,
   RepoStatusSnapshot,
@@ -200,6 +205,18 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   } catch (err) {
     throw new Error(formatError(err));
   }
+}
+
+function isNewerSemver(remote: string, current: string): boolean {
+  const pa = remote.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = current.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const a = pa[i] ?? 0;
+    const b = pb[i] ?? 0;
+    if (a > b) return true;
+    if (a < b) return false;
+  }
+  return false;
 }
 
 export const gitApi = {
@@ -658,6 +675,170 @@ export const gitApi = {
   async updateSubmodules(repoPath: string): Promise<RepositorySummary> {
     if (!isTauri()) return structuredClone(DEMO_SUMMARY);
     return call<RepositorySummary>("update_submodules", { repoPath });
+  },
+
+  async listRebaseCommits(
+    repoPath: string,
+    baseOid: string
+  ): Promise<RebaseCommitEntry[]> {
+    if (!isTauri()) {
+      return DEMO_GRAPH.slice(0, 3)
+        .reverse()
+        .map((c) => ({
+          oid: c.oid,
+          shortOid: c.shortOid,
+          subject: c.subject,
+          authorName: c.authorName,
+          authorTimestamp: c.authorTimestamp,
+        }));
+    }
+    return call<RebaseCommitEntry[]>("list_rebase_commits", { repoPath, baseOid });
+  },
+
+  async runInteractiveRebase(
+    repoPath: string,
+    baseOid: string,
+    steps: RebaseStepInput[]
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("run_interactive_rebase", {
+      repoPath,
+      baseOid,
+      steps,
+    });
+  },
+
+  async addGitignoreRule(
+    repoPath: string,
+    pattern: string
+  ): Promise<RepoStatusSnapshot> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY.status);
+    return call<RepoStatusSnapshot>("add_gitignore_rule", { repoPath, pattern });
+  },
+
+  async addWorktree(
+    repoPath: string,
+    worktreePath: string,
+    branchName: string,
+    createNewBranch: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("add_worktree", {
+      repoPath,
+      worktreePath,
+      branchName,
+      createNewBranch,
+    });
+  },
+
+  async removeWorktree(
+    repoPath: string,
+    worktreePath: string,
+    force: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("remove_worktree", {
+      repoPath,
+      worktreePath,
+      force,
+    });
+  },
+
+  async getLfsStatus(repoPath: string): Promise<LfsStatusPayload> {
+    if (!isTauri()) {
+      return {
+        installed: true,
+        version: "git-lfs/3.5.1",
+        files: [],
+      };
+    }
+    return call<LfsStatusPayload>("get_lfs_status", { repoPath });
+  },
+
+  async pullLfs(repoPath: string): Promise<LfsStatusPayload> {
+    if (!isTauri()) {
+      return { installed: true, version: "git-lfs/3.5.1", files: [] };
+    }
+    return call<LfsStatusPayload>("pull_lfs", { repoPath });
+  },
+
+  async getImageDiff(
+    repoPath: string,
+    filePath: string,
+    staged: boolean,
+    commitOid?: string | null
+  ): Promise<ImageDiffPayload | null> {
+    if (!isTauri()) return null;
+    return call<ImageDiffPayload | null>("get_image_diff", {
+      repoPath,
+      filePath,
+      staged,
+      commitOid: commitOid ?? null,
+    });
+  },
+
+  async revealInFinder(repoPath: string, filePath?: string | null): Promise<void> {
+    if (!isTauri()) return;
+    await call("reveal_in_finder", { repoPath, filePath: filePath ?? null });
+  },
+
+  async openInTerminal(repoPath: string): Promise<void> {
+    if (!isTauri()) return;
+    await call("open_in_terminal", { repoPath });
+  },
+
+  async openInEditor(repoPath: string, filePath?: string | null): Promise<void> {
+    if (!isTauri()) return;
+    await call("open_in_editor", { repoPath, filePath: filePath ?? null });
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!isTauri()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    await call("open_external_url", { url });
+  },
+
+  async checkLatestUpdate(
+    currentVersion: string,
+    platform: string
+  ): Promise<AppUpdateInfo | null> {
+    try {
+      const res = await fetch(
+        "https://api.github.com/repos/duyhungg/gitspace/releases/latest",
+        { headers: { Accept: "application/vnd.github+json" } }
+      );
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        body?: string;
+        assets?: { name: string; browser_download_url: string }[];
+      };
+      const tag = data.tag_name ?? "";
+      const remoteVer = tag.replace(/^v/i, "").trim();
+      if (!remoteVer || !isNewerSemver(remoteVer, currentVersion)) {
+        return null;
+      }
+
+      const assets = data.assets ?? [];
+      const isWin = platform.toLowerCase().includes("win");
+      const matched = isWin
+        ? assets.find((a) => /setup\.exe$/i.test(a.name)) ??
+          assets.find((a) => /\.msi$/i.test(a.name))
+        : assets.find((a) => /\.dmg$/i.test(a.name));
+
+      return {
+        tag,
+        version: remoteVer,
+        releaseUrl: data.html_url ?? "https://github.com/duyhungg/gitspace/releases",
+        assetUrl: matched?.browser_download_url ?? null,
+        notes: data.body ?? "",
+      };
+    } catch {
+      return null;
+    }
   },
 
   async onRepoChanged(handler: (evt: RepoChangedEvent) => void): Promise<UnlistenFn> {

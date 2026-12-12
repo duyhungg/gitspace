@@ -1,5 +1,12 @@
 import React, { useState } from "react";
-import { AlertTriangle, FolderTree, List, RotateCcw, Search } from "lucide-react";
+import {
+  AlertTriangle,
+  FolderTree,
+  List,
+  RotateCcw,
+  Search,
+} from "lucide-react";
+import { usePreferences } from "../lib/i18n";
 import type {
   FileDiff,
   RepoStatusSnapshot,
@@ -24,6 +31,7 @@ const CONVENTIONAL_PREFIXES = [
 ];
 
 interface WorkingCopyPaneProps {
+  repoPath: string;
   status: RepoStatusSnapshot;
   selectedFile: SelectedDiffTarget | null;
   currentDiff: FileDiff | null;
@@ -35,6 +43,9 @@ interface WorkingCopyPaneProps {
   onStageFiles: (paths: string[]) => void;
   onUnstageFiles: (paths: string[]) => void;
   onDiscardFiles: (items: WorkingFileChange[]) => void;
+  onAddGitignore: (pattern: string) => void;
+  onOpenInEditor: (filePath: string) => void;
+  onRevealInFinder: (filePath: string) => void;
   onResolveConflictFile: (filePath: string) => void;
   onOpenBlame: (filePath: string) => void;
   onOpenFileHistory: (filePath: string) => void;
@@ -53,6 +64,7 @@ interface WorkingCopyPaneProps {
 }
 
 export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
+  repoPath,
   status,
   selectedFile,
   currentDiff,
@@ -64,12 +76,16 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
   onStageFiles,
   onUnstageFiles,
   onDiscardFiles,
+  onAddGitignore,
+  onOpenInEditor,
+  onRevealInFinder,
   onResolveConflictFile,
   onOpenBlame,
   onOpenFileHistory,
   onApplyHunkOrLines,
   onCommit,
 }) => {
+  const { t } = usePreferences();
   const [treeMode, setTreeMode] = useState(false);
   const [filterText, setFilterText] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
@@ -93,7 +109,10 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
 
   const applyConventionalPrefix = (prefix: string) => {
     setCommitMessage((prev) => {
-      const stripped = prev.replace(/^(feat|fix|refactor|perf|docs|chore)(\([^)]+\))?:\s*/i, "");
+      const stripped = prev.replace(
+        /^(feat|fix|refactor|perf|docs|chore)(\([^)]+\))?:\s*/i,
+        ""
+      );
       return `${prefix}${stripped}`;
     });
   };
@@ -103,7 +122,6 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
       className="file-lists-column"
       style={compactMode ? { borderRight: "none", height: "100%" } : undefined}
     >
-      {/* File Filter & Flat/Tree Toggle Bar */}
       <div
         style={{
           display: "flex",
@@ -119,7 +137,7 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
           type="text"
           className="input-field"
           style={{ flex: 1, padding: "3px 7px", fontSize: 11.5 }}
-          placeholder="Filter modified files…"
+          placeholder={t.filterFiles}
           value={filterText}
           onChange={(e) => setFilterText(e.target.value)}
         />
@@ -136,14 +154,13 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
             type="button"
             className={`segmented-btn ${treeMode ? "active" : ""}`}
             onClick={() => setTreeMode(true)}
-            title="SourceTree Hierarchical Directory Tree"
+            title="Directory Tree View"
           >
             <FolderTree size={12} />
           </button>
         </div>
       </div>
 
-      {/* Conflicted Files Section (if any) */}
       {status.conflicted.length > 0 && (
         <div
           className="file-pane"
@@ -155,9 +172,11 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
         >
           <div
             className="pane-header"
-            style={{ background: "rgba(248,81,73,0.16)", color: "#ffa198" }}
+            style={{ background: "var(--red-bg)", color: "var(--red)" }}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
               <AlertTriangle size={13} />
               Merge Conflicts ({status.conflicted.length})
             </span>
@@ -170,21 +189,24 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
             isBusy={isBusy}
             onSelect={(item) => onResolveConflictFile(item.path)}
             onResolveConflict={(item) => onResolveConflictFile(item.path)}
+            onOpenInEditor={onOpenInEditor}
+            onRevealInFinder={onRevealInFinder}
           />
         </div>
       )}
 
-      {/* Staged Files */}
       <div className="file-pane">
         <div className="pane-header">
-          <span>Staged ({status.staged.length})</span>
+          <span>
+            {t.staged} ({status.staged.length})
+          </span>
           <button
             type="button"
             className="btn btn-xs"
             disabled={status.staged.length === 0 || isBusy}
             onClick={() => onUnstageFiles(status.staged.map((f) => f.path))}
           >
-            Unstage All
+            {t.unstageAll}
           </button>
         </div>
         <FileTreeList
@@ -200,24 +222,26 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
           onPrimaryAction={(item) => onUnstageFiles([item.path])}
           onOpenBlame={onOpenBlame}
           onOpenFileHistory={onOpenFileHistory}
+          onOpenInEditor={onOpenInEditor}
+          onRevealInFinder={onRevealInFinder}
         />
       </div>
 
-      {/* Unstaged Files */}
       <div className="file-pane">
         <div className="pane-header">
-          <span>Unstaged ({status.unstaged.length})</span>
+          <span>
+            {t.unstaged} ({status.unstaged.length})
+          </span>
           <div style={{ display: "flex", gap: 4 }}>
             {status.unstaged.length > 0 && (
               <button
                 type="button"
                 className="btn btn-xs btn-danger"
                 disabled={isBusy}
-                title="Discard all unstaged & untracked changes"
                 onClick={() => onDiscardFiles(status.unstaged)}
               >
                 <RotateCcw size={10} />
-                <span>Discard All</span>
+                <span>{t.discardAll}</span>
               </button>
             )}
             <button
@@ -226,7 +250,7 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
               disabled={status.unstaged.length === 0 || isBusy}
               onClick={() => onStageFiles(status.unstaged.map((f) => f.path))}
             >
-              Stage All
+              {t.stageAll}
             </button>
           </div>
         </div>
@@ -234,7 +258,9 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
           items={status.unstaged}
           treeMode={treeMode}
           filterText={filterText}
-          selectedPath={!selectedFile?.staged ? selectedFile?.path ?? null : null}
+          selectedPath={
+            !selectedFile?.staged ? selectedFile?.path ?? null : null
+          }
           primaryActionLabel="Stage"
           isBusy={isBusy}
           onSelect={(item) =>
@@ -248,10 +274,12 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
           onDiscard={(item) => onDiscardFiles([item])}
           onOpenBlame={onOpenBlame}
           onOpenFileHistory={onOpenFileHistory}
+          onAddGitignore={onAddGitignore}
+          onOpenInEditor={onOpenInEditor}
+          onRevealInFinder={onRevealInFinder}
         />
       </div>
 
-      {/* Commit Composer */}
       <div className="commit-box">
         <div className="conventional-chips">
           {CONVENTIONAL_PREFIXES.map((prefix) => (
@@ -268,7 +296,7 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
 
         <textarea
           className="commit-textarea"
-          placeholder="Commit message (⌘Enter / Ctrl+Enter to commit)…"
+          placeholder={t.commitPlaceholder}
           value={commitMessage}
           onChange={(e) => setCommitMessage(e.target.value)}
           onKeyDown={(e) => {
@@ -281,29 +309,50 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
 
         <div className="commit-footer">
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={amend}
                 onChange={(e) => setAmend(e.target.checked)}
               />
-              <span>Amend</span>
+              <span>{t.amend}</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={signoff}
                 onChange={(e) => setSignoff(e.target.checked)}
               />
-              <span>Sign-off</span>
+              <span>{t.signoff}</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={pushAfter}
                 onChange={(e) => setPushAfter(e.target.checked)}
               />
-              <span>Push immediately</span>
+              <span>{t.pushImmediately}</span>
             </label>
           </div>
           <span
@@ -329,8 +378,8 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
           onClick={() => void handleCommitSubmit()}
         >
           {pushAfter
-            ? `Commit & Push to ${status.branch.head || "HEAD"}`
-            : `Commit to ${status.branch.head || "HEAD"}`}
+            ? `${t.commitAndPushTo} ${status.branch.head || "HEAD"}`
+            : `${t.commitTo} ${status.branch.head || "HEAD"}`}
         </button>
       </div>
     </div>
@@ -345,6 +394,7 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
       {fileColumnContent}
 
       <DiffViewer
+        repoPath={repoPath}
         diff={currentDiff}
         isStagedView={selectedFile?.staged ?? false}
         isBusy={isBusy}
@@ -353,6 +403,8 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
         onApplyHunkOrLines={onApplyHunkOrLines}
         onOpenBlame={onOpenBlame}
         onOpenFileHistory={onOpenFileHistory}
+        onOpenInEditor={onOpenInEditor}
+        onRevealInFinder={onRevealInFinder}
       />
     </div>
   );

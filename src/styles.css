@@ -1,9 +1,11 @@
 :root {
   --bg-app: #0d1117;
+  --bg-chrome: #090c10;
   --bg-panel: #151a22;
   --bg-elevated: #1d2430;
   --bg-hover: #252e3d;
   --bg-selected: #1c365e;
+  --bg-hunk: #121c2d;
   --border: #28303e;
   --border-subtle: rgba(40, 48, 62, 0.55);
   --text-primary: #e6edf3;
@@ -18,8 +20,42 @@
   --amber: #d29922;
   --amber-bg: rgba(210, 153, 34, 0.18);
   --purple: #a371f7;
+  --tok-kw: #ff7b72;
+  --tok-str: #a5d6ff;
+  --tok-cmt: #8b949e;
+  --tok-num: #79c0ff;
+  --tok-typ: #ffa657;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+[data-theme="light"] {
+  --bg-app: #ffffff;
+  --bg-chrome: #eef1f5;
+  --bg-panel: #f6f8fa;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eaeef2;
+  --bg-selected: #dbeafe;
+  --bg-hunk: #eff6ff;
+  --border: #d0d7de;
+  --border-subtle: rgba(208, 215, 222, 0.65);
+  --text-primary: #1f2328;
+  --text-secondary: #57606a;
+  --text-muted: #6e7781;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --green: #1a7f37;
+  --green-bg: rgba(45, 164, 78, 0.15);
+  --red: #cf222e;
+  --red-bg: rgba(255, 129, 130, 0.2);
+  --amber: #9a6700;
+  --amber-bg: rgba(212, 167, 44, 0.18);
+  --purple: #8250df;
+  --tok-kw: #cf222e;
+  --tok-str: #0a3069;
+  --tok-cmt: #6e7781;
+  --tok-num: #0550ae;
+  --tok-typ: #953800;
 }
 
 * {
@@ -71,7 +107,7 @@ textarea {
   align-items: center;
   justify-content: space-between;
   padding: 5px 10px 0;
-  background: #090c10;
+  background: var(--bg-chrome);
   border-bottom: 1px solid var(--border);
 }
 
@@ -145,7 +181,7 @@ textarea {
 .segmented-control {
   display: inline-flex;
   align-items: center;
-  background: #0b0e13;
+  background: var(--bg-chrome);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 2px;
@@ -607,12 +643,12 @@ textarea {
   justify-content: space-between;
   gap: 8px;
   padding: 4px 10px;
-  background: #121c2d;
+  background: var(--bg-hunk);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   font-family: var(--font-mono);
   font-size: 11px;
-  color: #93c5fd;
+  color: var(--accent);
 }
 
 .diff-line {
@@ -949,4 +985,111 @@ textarea {
   color: var(--text-secondary);
   text-align: center;
   padding: 20px;
+}
+
+/* Syntax Highlighting Tokens */
+.tok-keyword { color: var(--tok-kw); font-weight: 600; }
+.tok-string { color: var(--tok-str); }
+.tok-comment { color: var(--tok-cmt); font-style: italic; }
+.tok-number { color: var(--tok-num); }
+.tok-type { color: var(--tok-typ); }
+
+/* Desktop Right-Click Context Menu */
+.context-menu {
+  position: fixed;
+  z-index: 250;
+  min-width: 215px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.55);
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.context-menu-item:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.context-menu-item.danger {
+  color: var(--red);
+}
+
+.context-menu-item.danger:hover {
+  background: var(--red);
+  color: #ffffff;
+}
+
+.context-menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+
+/* Drag Resizer Handle */
+.col-resizer {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.12s ease;
+  flex-shrink: 0;
+}
+
+.col-resizer:hover {
+  background: var(--accent);
+}
+
+/* Visual Image Diff Checkerboard */
+.image-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  padding: 16px;
+}
+
+.image-diff-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-panel);
+}
+
+.image-checkerboard {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  min-height: 220px;
+  background-image:
+    linear-gradient(45deg, rgba(128,128,128,0.14) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(128,128,128,0.14) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(128,128,128,0.14) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(128,128,128,0.14) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.image-checkerboard img {
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 4px;
 }

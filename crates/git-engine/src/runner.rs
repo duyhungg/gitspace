@@ -41,6 +41,8 @@ pub struct CommandOptions {
     pub timeout_secs: u64,
     /// Acceptable non-zero exit codes (e.g., `git diff --exit-code` returning 1).
     pub allowed_exit_codes: Vec<i32>,
+    /// Additional environment variables for specialized commands (e.g., `GIT_SEQUENCE_EDITOR`).
+    pub extra_envs: Vec<(String, String)>,
 }
 
 impl Default for CommandOptions {
@@ -50,6 +52,7 @@ impl Default for CommandOptions {
             stdin_payload: None,
             timeout_secs: 60,
             allowed_exit_codes: vec![0],
+            extra_envs: Vec::new(),
         }
     }
 }
@@ -189,6 +192,10 @@ impl GitRunner {
 
         if options.read_only {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+
+        for (k, v) in &options.extra_envs {
+            cmd.env(k, v);
         }
 
         if options.stdin_payload.is_some() {

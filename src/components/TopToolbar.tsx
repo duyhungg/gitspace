@@ -3,22 +3,33 @@ import {
   Archive,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Code2,
   Command,
   DownloadCloud,
   FileDiff,
   FolderGit2,
   FolderOpen,
+  FolderTree,
   GitBranch,
   GitFork,
   History,
   LayoutGrid,
+  Moon,
   Plus,
   RefreshCw,
   Settings,
+  Sparkles,
+  Sun,
   Tag,
   Terminal,
+  TerminalSquare,
 } from "lucide-react";
-import type { GitEnvironment, RepositorySummary } from "../types/git";
+import { APP_VERSION, usePreferences } from "../lib/i18n";
+import type {
+  AppUpdateInfo,
+  GitEnvironment,
+  RepositorySummary,
+} from "../types/git";
 
 export type WorkspaceViewMode =
   | "working-copy"
@@ -30,6 +41,7 @@ interface TopToolbarProps {
   repositories: RepositorySummary[];
   activeRepoPath: string | null;
   gitEnv: GitEnvironment | null;
+  updateInfo: AppUpdateInfo | null;
   viewMode: WorkspaceViewMode;
   consoleOpen: boolean;
   isBusy: boolean;
@@ -45,6 +57,11 @@ interface TopToolbarProps {
   onOpenBranchModal: () => void;
   onOpenTagModal: () => void;
   onOpenStashModal: () => void;
+  onOpenWorktreeLfsModal: () => void;
+  onOpenInTerminal: () => void;
+  onOpenInEditor: () => void;
+  onRevealInFinder: () => void;
+  onDownloadUpdate: () => void;
   onOpenSettingsModal: () => void;
   onOpenCommandPalette: () => void;
   onToggleConsole: () => void;
@@ -54,6 +71,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   repositories,
   activeRepoPath,
   gitEnv,
+  updateInfo,
   viewMode,
   consoleOpen,
   isBusy,
@@ -69,10 +87,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenBranchModal,
   onOpenTagModal,
   onOpenStashModal,
+  onOpenWorktreeLfsModal,
+  onOpenInTerminal,
+  onOpenInEditor,
+  onRevealInFinder,
+  onDownloadUpdate,
   onOpenSettingsModal,
   onOpenCommandPalette,
   onToggleConsole,
 }) => {
+  const { locale, theme, t, toggleLocale, toggleTheme } = usePreferences();
   const activeRepo =
     repositories.find((r) => r.rootPath === activeRepoPath) ?? null;
 
@@ -94,7 +118,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                 onClick={() => onSelectRepo(repo.rootPath)}
                 title={repo.rootPath}
               >
-                <FolderGit2 size={13} color={isActive ? "#3b82f6" : undefined} />
+                <FolderGit2
+                  size={13}
+                  color={isActive ? "var(--accent)" : undefined}
+                />
                 <span>{repo.name}</span>
                 {dirtyCount > 0 && (
                   <span className="badge-count">{dirtyCount}</span>
@@ -116,44 +143,80 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             type="button"
             className="repo-tab"
             onClick={onOpenRepoDialog}
-            title="Open Local Git Repository"
+            title={t.open}
           >
             <Plus size={13} />
-            <span>Open</span>
+            <span>{t.open}</span>
           </button>
           <button
             type="button"
             className="repo-tab"
             onClick={onOpenCloneModal}
-            title="Clone Remote URL or Initialize New Repository"
+            title={t.cloneInit}
           >
             <GitFork size={13} />
-            <span>Clone / Init</span>
+            <span>{t.cloneInit}</span>
           </button>
         </div>
 
-        {gitEnv && (
-          <div style={{ paddingBottom: 4, paddingLeft: 8, flexShrink: 0 }}>
-            <span className="env-pill" title={gitEnv.gitPath}>
-              <Terminal size={12} />
-              <span>Git {gitEnv.version}</span>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            paddingBottom: 4,
+            paddingLeft: 8,
+            flexShrink: 0,
+          }}
+        >
+          {updateInfo && (
+            <button
+              type="button"
+              className="btn btn-xs btn-success"
+              onClick={onDownloadUpdate}
+              title={`Download Git Space ${updateInfo.tag}`}
+            >
+              <Sparkles size={11} />
+              <span>
+                {t.updateAvailable} {updateInfo.tag}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={toggleLocale}
+            title="Switch Vietnamese / English"
+          >
+            {locale.toUpperCase()}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-xs btn-icon"
+            onClick={toggleTheme}
+            title="Toggle Dark / Light Theme"
+          >
+            {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
+          </button>
+
+          {gitEnv && (
+            <span
+              className="env-pill"
+              title={`Git Space v${APP_VERSION} · ${gitEnv.gitPath}`}
+            >
+              <Terminal size={11} />
+              <span>
+                v{APP_VERSION} · Git {gitEnv.version}
+              </span>
             </span>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className="toolbar">
         <div className="toolbar-group">
-          <button
-            type="button"
-            className="btn"
-            onClick={onOpenRepoDialog}
-            title="Open Local Repository"
-          >
-            <FolderOpen size={13} />
-            <span>Open</span>
-          </button>
-
           <button
             type="button"
             className="btn"
@@ -164,17 +227,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <RefreshCw size={13} />
           </button>
 
-          <span className="toolbar-divider" />
-
           <button
             type="button"
             className="btn"
             disabled={!activeRepo || isBusy}
             onClick={onFetch}
-            title="Fetch from all remotes with prune"
           >
             <DownloadCloud size={13} />
-            <span>Fetch</span>
+            <span>{t.fetch}</span>
           </button>
 
           <button
@@ -182,12 +242,13 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             className="btn"
             disabled={!activeRepo || isBusy}
             onClick={onOpenPullModal}
-            title="Pull changes from remote (Merge or Rebase)"
           >
             <ArrowDownToLine size={13} />
-            <span>Pull</span>
+            <span>{t.pull}</span>
             {activeRepo && activeRepo.status.branch.behind > 0 && (
-              <span className="badge-count">↓{activeRepo.status.branch.behind}</span>
+              <span className="badge-count">
+                ↓{activeRepo.status.branch.behind}
+              </span>
             )}
           </button>
 
@@ -196,10 +257,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             className="btn btn-primary"
             disabled={!activeRepo || isBusy}
             onClick={onOpenPushModal}
-            title="Push commits to remote"
           >
             <ArrowUpFromLine size={13} />
-            <span>Push</span>
+            <span>{t.push}</span>
             {activeRepo && activeRepo.status.branch.ahead > 0 && (
               <span
                 className="badge-count"
@@ -219,7 +279,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onOpenBranchModal}
           >
             <GitBranch size={13} />
-            <span>Branch</span>
+            <span>{t.branch}</span>
           </button>
 
           <button
@@ -229,7 +289,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onOpenTagModal}
           >
             <Tag size={13} />
-            <span>Tag</span>
+            <span>{t.tag}</span>
           </button>
 
           <button
@@ -239,11 +299,57 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onOpenStashModal}
           >
             <Archive size={13} />
-            <span>Stash</span>
+            <span>{t.stash}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            disabled={!activeRepo || isBusy}
+            onClick={onOpenWorktreeLfsModal}
+            title="Manage Linked Git Worktrees & Git LFS"
+          >
+            <FolderTree size={13} />
+            <span>{t.lfsWorktrees}</span>
+          </button>
+
+          <span className="toolbar-divider" />
+
+          {/* External OS Tools: Editor, Terminal, Finder/Explorer */}
+          <button
+            type="button"
+            className="btn"
+            disabled={!activeRepo}
+            onClick={onOpenInEditor}
+            title="Open Repository in VS Code / Cursor / Zed"
+          >
+            <Code2 size={13} />
+            <span>{t.editor}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            disabled={!activeRepo}
+            onClick={onOpenInTerminal}
+            title="Open Terminal in Repository Root"
+          >
+            <TerminalSquare size={13} />
+            <span>{t.terminal}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-icon"
+            disabled={!activeRepo}
+            onClick={onRevealInFinder}
+            title="Reveal Repository in Finder / Explorer"
+          >
+            <FolderOpen size={13} />
           </button>
         </div>
 
-        {/* Center / Right: SmartGit + SourceTree Layout Switcher & Tools */}
+        {/* Layout Switcher & Command Tools */}
         <div className="toolbar-group">
           {activeRepo && (
             <div className="segmented-control">
@@ -253,10 +359,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   viewMode === "working-copy" ? "active" : ""
                 }`}
                 onClick={() => onChangeViewMode("working-copy")}
-                title="SourceTree Working Copy Layout (⌘1)"
+                title="⌘1"
               >
                 <FileDiff size={12} />
-                <span>Working Copy</span>
+                <span>{t.workingCopy}</span>
               </button>
               <button
                 type="button"
@@ -264,10 +370,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   viewMode === "history" ? "active" : ""
                 }`}
                 onClick={() => onChangeViewMode("history")}
-                title="SourceTree Log / Commit Graph Inspector (⌘2)"
+                title="⌘2"
               >
                 <History size={12} />
-                <span>Log / Graph</span>
+                <span>{t.logGraph}</span>
               </button>
               <button
                 type="button"
@@ -275,10 +381,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   viewMode === "smart-unified" ? "active" : ""
                 }`}
                 onClick={() => onChangeViewMode("smart-unified")}
-                title="SmartGit Standard All-in-One Window (⌘3)"
+                title="⌘3"
               >
                 <LayoutGrid size={12} />
-                <span>Smart All-in-One</span>
+                <span>{t.smartAllInOne}</span>
               </button>
             </div>
           )}
@@ -297,10 +403,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             type="button"
             className={`btn ${consoleOpen ? "btn-primary" : ""}`}
             onClick={onToggleConsole}
-            title="Toggle SmartGit Command Output Console"
+            title="Git Command Output Console"
           >
             <Terminal size={13} />
-            <span>Log</span>
           </button>
 
           <button
@@ -308,7 +413,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             className="btn btn-icon"
             disabled={!activeRepo}
             onClick={onOpenSettingsModal}
-            title="Repository Remotes & Git Identity (user.name / user.email)"
+            title="Repository Remotes & Git Identity"
           >
             <Settings size={13} />
           </button>

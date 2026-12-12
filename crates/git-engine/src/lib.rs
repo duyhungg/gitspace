@@ -1,10 +1,12 @@
 pub mod diff;
 pub mod env;
 pub mod error;
+pub mod extras;
 pub mod inspect;
 pub mod log;
 pub mod ops;
 pub mod queue;
+pub mod rebase;
 pub mod runner;
 pub mod status;
 
@@ -17,6 +19,11 @@ use crate::diff::{
 };
 use crate::env::GitEnvironment;
 use crate::error::{GitError, GitResult};
+use crate::extras::{
+    append_gitignore_pattern, detect_image_mime, open_external_https_url, open_in_code_editor,
+    open_in_os_terminal, parse_lfs_ls_files, reveal_in_os_file_manager, to_data_url,
+    ImageDiffPayload, LfsStatusPayload,
+};
 use crate::inspect::{
     parse_commit_header_and_files, parse_conflict_markers, parse_line_porcelain_blame, BlameLine,
     CommitDetails, ConflictFileDetails, ConflictResolution, COMMIT_DETAIL_HEADER_FORMAT,
@@ -27,6 +34,9 @@ use crate::ops::{
     ResetMode, SubmoduleItem, TagItem, WorktreeItem,
 };
 use crate::queue::RepoQueueRegistry;
+use crate::rebase::{
+    build_rebase_todo_script, to_git_sh_path, RebaseCommitEntry, RebaseStepInput,
+};
 use crate::runner::{CommandLogEntry, CommandOptions, GitRunner};
 use crate::status::{
     detect_operation_state, parse_porcelain_v2_z, RepoOperationState, RepoStatusSnapshot,
@@ -1536,6 +1546,322 @@ impl GitEngine {
                 Ok(())
             })
             .await
+    }
+
+    // =========================================================================
+    // v1.0 Power Features: Interactive Rebase, Worktree CRUD, LFS, .gitignore,
+    // Image Diff & OS Desktop Integration
+    // =========================================================================
+
+    /// List commits in `<base_oid>..HEAD` ordered oldest-first (`--reverse`), suitable for Interactive Rebase.
+    pub async fn list_interactive_rebase_commits(
+        &self,
+        repo_root: &Path,
+        base_oid: &str,
+    ) -> GitResult<Vec<RebaseCommitEntry>> {
+        let range = format!("{}..HEAD", base_oid.trim());
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                [
+                    "log",
+                    "--reverse",
+                    "--no-merges",
+                    "-z",
+                    "--pretty=format:%H%x1f%h%x1f%an%x1f%at%x1f%s",
+                    &range,
+                ],
+                CommandOptions::read_only(),
+            )
+            .await?;
+
+        let mut commits = Vec::new();
+        for rec in out.stdout.split(|b| *b == 0) {
+            if rec.is_empty() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(rec);
+            let fields: Vec<&str> = text.splitn(5, '\x1f').collect();
+            if fields.len() < 5 {
+                continue;
+            }
+            commits.push(RebaseCommitEntry {
+                oid: fields[0].trim().to_string(),
+                short_oid: fields[1].trim().to_string(),
+                author_name: fields[2].to_string(),
+                author_timestamp: fields[3].parse::<i64>().unwrap_or(0),
+                subject: fields[4].to_string(),
+            });
+        }
+        Ok(commits)
+    }
+
+    /// Execute a zero-Vim headless Interactive Rebase (`git rebase -i <base_oid>`).
+    pub async fn run_interactive_rebase(
+        &self,
+        repo_root: &Path,
+        base_oid: &str,
+        steps: Vec<RebaseStepInput>,
+    ) -> GitResult<()> {
+        let git_dir = self.runner.resolve_git_dir(repo_root).await?;
+        let scratch_dir = git_dir.join("gitspace-rebase");
+        let (todo_script, message_files) = build_rebase_todo_script(&steps, &scratch_dir)?;
+
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let base = base_oid.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                if scratch_dir.exists() {
+                    let _ = tokio::fs::remove_dir_all(&scratch_dir).await;
+                }
+                tokio::fs::create_dir_all(&scratch_dir).await?;
+
+                let todo_file = scratch_dir.join("git-rebase-todo-plan");
+                tokio::fs::write(&todo_file, todo_script.as_bytes()).await?;
+                for (msg_path, msg_body) in &message_files {
+                    tokio::fs::write(msg_path, msg_body.as_bytes()).await?;
+                }
+
+                let seq_editor = format!("cp \"{}\"", to_git_sh_path(&todo_file));
+                let rebase_res = runner
+                    .exec(
+                        Some(&root),
+                        ["-c", "core.editor=true", "rebase", "-i", &base],
+                        CommandOptions {
+                            extra_envs: vec![
+                                ("GIT_SEQUENCE_EDITOR".to_string(), seq_editor),
+                                ("GIT_EDITOR".to_string(), "true".to_string()),
+                            ],
+                            ..CommandOptions::default()
+                        },
+                    )
+                    .await;
+
+                // Clean scratch folder if rebase finished without pausing for conflict
+                if rebase_res.is_ok() {
+                    let _ = tokio::fs::remove_dir_all(&scratch_dir).await;
+                }
+                rebase_res?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn add_gitignore_rule(&self, repo_root: &Path, pattern: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let pat = pattern.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                append_gitignore_pattern(&root, &pat).await
+            })
+            .await
+    }
+
+    pub async fn add_worktree(
+        &self,
+        repo_root: &Path,
+        worktree_path: &str,
+        branch_name: &str,
+        create_new_branch: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let wt_path = worktree_path.trim().to_string();
+        let branch = branch_name.trim().to_string();
+
+        if wt_path.is_empty() || branch.is_empty() {
+            return Err(GitError::ParseError(
+                "Worktree path and branch name are required".to_string(),
+            ));
+        }
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["worktree".to_string(), "add".to_string()];
+                if create_new_branch {
+                    args.push("-b".to_string());
+                    args.push(branch);
+                    args.push(wt_path);
+                } else {
+                    args.push(wt_path);
+                    args.push(branch);
+                }
+                runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn remove_worktree(
+        &self,
+        repo_root: &Path,
+        worktree_path: &str,
+        force: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let wt_path = worktree_path.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["worktree".to_string(), "remove".to_string()];
+                if force {
+                    args.push("--force".to_string());
+                }
+                args.push(wt_path);
+                runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn lfs_status(&self, repo_root: &Path) -> GitResult<LfsStatusPayload> {
+        let ver_res = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["lfs", "version"],
+                CommandOptions::read_only(),
+            )
+            .await;
+
+        let Ok(ver_out) = ver_res else {
+            return Ok(LfsStatusPayload {
+                installed: false,
+                version: None,
+                files: Vec::new(),
+            });
+        };
+
+        let version = ver_out
+            .stdout_lossy()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let files_out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["lfs", "ls-files", "-s"],
+                CommandOptions::read_only(),
+            )
+            .await
+            .ok();
+
+        let files = files_out
+            .map(|o| parse_lfs_ls_files(&o.stdout_lossy()))
+            .unwrap_or_default();
+
+        Ok(LfsStatusPayload {
+            installed: true,
+            version: (!version.is_empty()).then_some(version),
+            files,
+        })
+    }
+
+    pub async fn lfs_pull(&self, repo_root: &Path) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(Some(&root), ["lfs", "pull"], CommandOptions::network())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Load Before & After Base64 Data URLs for binary image diffs (`.png`, `.jpg`, `.webp`, `.svg`, `.gif`, `.ico`).
+    pub async fn image_diff_preview(
+        &self,
+        repo_root: &Path,
+        rel_path: &str,
+        staged: bool,
+        commit_oid: Option<&str>,
+    ) -> GitResult<Option<ImageDiffPayload>> {
+        let Some(mime) = detect_image_mime(rel_path) else {
+            return Ok(None);
+        };
+
+        let read_git_blob = |spec: String| {
+            let runner = self.runner.clone();
+            let root = repo_root.to_path_buf();
+            async move {
+                runner
+                    .exec(Some(&root), ["show", &spec], CommandOptions::read_only())
+                    .await
+                    .ok()
+                    .map(|o| o.stdout)
+                    .filter(|b| !b.is_empty())
+            }
+        };
+
+        let (old_bytes, new_bytes) = if let Some(oid) = commit_oid {
+            let old_spec = format!("{}^:{}", oid, rel_path);
+            let new_spec = format!("{}:{}", oid, rel_path);
+            tokio::join!(read_git_blob(old_spec), read_git_blob(new_spec))
+        } else if staged {
+            let old_spec = format!("HEAD:{}", rel_path);
+            let new_spec = format!(":0:{}", rel_path);
+            tokio::join!(read_git_blob(old_spec), read_git_blob(new_spec))
+        } else {
+            let old_spec = format!(":0:{}", rel_path);
+            let old_b = read_git_blob(old_spec).await;
+            let disk_b = tokio::fs::read(repo_root.join(rel_path))
+                .await
+                .ok()
+                .filter(|b| !b.is_empty());
+            (old_b, disk_b)
+        };
+
+        let old_size_bytes = old_bytes.as_ref().map(|b| b.len()).unwrap_or(0);
+        let new_size_bytes = new_bytes.as_ref().map(|b| b.len()).unwrap_or(0);
+
+        Ok(Some(ImageDiffPayload {
+            file_path: rel_path.to_string(),
+            mime_type: mime.to_string(),
+            old_data_url: old_bytes.as_deref().map(|b| to_data_url(mime, b)),
+            new_data_url: new_bytes.as_deref().map(|b| to_data_url(mime, b)),
+            old_size_bytes,
+            new_size_bytes,
+        }))
+    }
+
+    pub fn reveal_in_finder(&self, repo_root: &Path, rel_path: Option<&str>) -> GitResult<()> {
+        let target = match rel_path.filter(|p| !p.is_empty() && !p.contains("..")) {
+            Some(rel) => repo_root.join(rel),
+            None => repo_root.to_path_buf(),
+        };
+        reveal_in_os_file_manager(&target)
+    }
+
+    pub fn open_in_terminal(&self, repo_root: &Path) -> GitResult<()> {
+        open_in_os_terminal(repo_root)
+    }
+
+    pub fn open_in_editor(&self, repo_root: &Path, rel_path: Option<&str>) -> GitResult<()> {
+        let target = match rel_path.filter(|p| !p.is_empty() && !p.contains("..")) {
+            Some(rel) => repo_root.join(rel),
+            None => repo_root.to_path_buf(),
+        };
+        open_in_code_editor(&target, &self.runner.environment().resolved_path_env)
+    }
+
+    pub fn open_external_url(&self, url: &str) -> GitResult<()> {
+        open_external_https_url(url)
     }
 }
 

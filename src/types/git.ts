@@ -244,6 +244,57 @@ export type ConflictResolution =
 
 export type ResetMode = "soft" | "mixed" | "hard";
 
+export type RebaseTodoAction =
+  | "pick"
+  | "reword"
+  | "squash"
+  | "fixup"
+  | "drop";
+
+export interface RebaseStepInput {
+  oid: string;
+  action: RebaseTodoAction;
+  newMessage: string | null;
+}
+
+export interface RebaseCommitEntry {
+  oid: string;
+  shortOid: string;
+  subject: string;
+  authorName: string;
+  authorTimestamp: number;
+}
+
+export interface LfsFileItem {
+  oid: string;
+  downloaded: boolean;
+  path: string;
+  sizeLabel: string;
+}
+
+export interface LfsStatusPayload {
+  installed: boolean;
+  version: string | null;
+  files: LfsFileItem[];
+}
+
+export interface ImageDiffPayload {
+  filePath: string;
+  mimeType: string;
+  oldDataUrl: string | null;
+  newDataUrl: string | null;
+  oldSizeBytes: number;
+  newSizeBytes: number;
+}
+
+export interface AppUpdateInfo {
+  tag: string;
+  version: string;
+  releaseUrl: string;
+  assetUrl: string | null;
+  notes: string;
+}
+
 export interface RepoChangedEvent {
   repoPath: string;
   gitMetadataChanged: boolean;

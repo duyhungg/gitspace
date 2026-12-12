@@ -4,6 +4,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitMerge,
+  ListOrdered,
   RotateCcw,
   Search,
   Tag,
@@ -18,12 +19,14 @@ import type {
   GraphQueryOptions,
   ResetMode,
 } from "../types/git";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { DiffViewer, type DiffDisplayMode } from "./DiffViewer";
 import { FileTreeList } from "./FileTreeList";
 
 const ROW_HEIGHT = 30;
 const LANE_WIDTH = 17;
 const GRAPH_PADDING_LEFT = 15;
+const OVERSCAN_ROWS = 18;
 
 const SWIMLANE_COLORS = [
   "#3b82f6",
@@ -61,6 +64,8 @@ interface CommitGraphCanvasProps {
   diffDisplayMode: DiffDisplayMode;
   isBusy: boolean;
   compactJournalOnly?: boolean;
+  hasMore?: boolean;
+  onLoadMore?: () => void;
   onChangeQuery: (next: GraphQueryOptions) => void;
   onChangeDiffDisplayMode: (mode: DiffDisplayMode) => void;
   onSelectCommitFileDiff?: (diff: FileDiff | null) => void;
@@ -71,9 +76,12 @@ interface CommitGraphCanvasProps {
   onRevertCommit: (oid: string) => void;
   onMergeCommit: (oid: string) => void;
   onRebaseOntoCommit: (oid: string) => void;
+  onInteractiveRebaseFromCommit: (baseOid: string) => void;
   onResetToCommit: (oid: string, mode: ResetMode) => void;
   onOpenBlame: (filePath: string) => void;
   onOpenFileHistory: (filePath: string) => void;
+  onOpenInEditor?: (filePath: string) => void;
+  onRevealInFinder?: (filePath: string) => void;
 }
 
 export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
@@ -84,6 +92,8 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
   diffDisplayMode,
   isBusy,
   compactJournalOnly = false,
+  hasMore = false,
+  onLoadMore,
   onChangeQuery,
   onChangeDiffDisplayMode,
   onSelectCommitFileDiff,
@@ -94,11 +104,19 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
   onRevertCommit,
   onMergeCommit,
   onRebaseOntoCommit,
+  onInteractiveRebaseFromCommit,
   onResetToCommit,
   onOpenBlame,
   onOpenFileHistory,
+  onOpenInEditor,
+  onRevealInFinder,
 }) => {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(500);
+
   const [selectedOid, setSelectedOid] = useState<string | null>(
     commits[0]?.oid ?? null
   );
@@ -109,9 +127,28 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
   const [commitDiff, setCommitDiff] = useState<FileDiff | null>(null);
   const [searchInput, setSearchInput] = useState(query.search ?? "");
   const [authorInput, setAuthorInput] = useState(query.author ?? "");
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    commit: CommitGraphRow;
+  } | null>(null);
+
+  // Measure viewport height for window-virtualized rendering
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const measure = () => setViewportHeight(el.clientHeight || 500);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
-    if (commits.length > 0 && (!selectedOid || !commits.some((c) => c.oid === selectedOid))) {
+    if (
+      commits.length > 0 &&
+      (!selectedOid || !commits.some((c) => c.oid === selectedOid))
+    ) {
       setSelectedOid(commits[0].oid);
     } else if (commits.length === 0) {
       setSelectedOid(null);
@@ -120,7 +157,6 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
     }
   }, [commits, selectedOid]);
 
-  // Fetch commit details when `selectedOid` changes
   useEffect(() => {
     if (!selectedOid) {
       setDetails(null);
@@ -134,8 +170,7 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
         const d = await gitApi.getCommitDetails(repoPath, selectedOid);
         if (cancelled) return;
         setDetails(d);
-        const firstFile = d.files[0]?.path ?? null;
-        setSelectedCommitFile(firstFile);
+        setSelectedCommitFile(d.files[0]?.path ?? null);
       } catch {
         if (!cancelled) setDetails(null);
       }
@@ -145,7 +180,6 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
     };
   }, [repoPath, selectedOid]);
 
-  // Fetch commit file diff when `selectedCommitFile` changes
   useEffect(() => {
     if (!selectedOid || !selectedCommitFile) {
       setCommitDiff(null);
@@ -186,6 +220,23 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
   const graphColumnWidth = GRAPH_PADDING_LEFT * 2 + maxLanes * LANE_WIDTH;
   const totalHeight = commits.length * ROW_HEIGHT;
 
+  // Virtualized row window `[startRow .. endRow]`
+  const startRow = Math.max(
+    0,
+    Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN_ROWS
+  );
+  const endRow = Math.min(
+    commits.length,
+    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN_ROWS
+  );
+  const windowTopPx = startRow * ROW_HEIGHT;
+  const windowHeightPx = Math.max(1, (endRow - startRow) * ROW_HEIGHT);
+  const visibleCommits = useMemo(
+    () => commits.slice(startRow, endRow),
+    [commits, startRow, endRow]
+  );
+
+  // Draw ONLY the virtualized Canvas slice (safe up to 1,000,000+ commits!)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -194,16 +245,21 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
 
     const dpr = window.devicePixelRatio || 1;
     canvas.width = graphColumnWidth * dpr;
-    canvas.height = Math.max(1, totalHeight) * dpr;
+    canvas.height = windowHeightPx * dpr;
     canvas.style.width = `${graphColumnWidth}px`;
-    canvas.style.height = `${totalHeight}px`;
+    canvas.style.height = `${windowHeightPx}px`;
 
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, graphColumnWidth, totalHeight);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, graphColumnWidth, windowHeightPx);
+    ctx.save();
+    ctx.translate(0, -windowTopPx);
     ctx.lineWidth = 2;
     ctx.lineCap = "round";
 
-    commits.forEach((commit, rowIdx) => {
+    const drawStart = Math.max(0, startRow - 1);
+    for (let rowIdx = drawStart; rowIdx < endRow; rowIdx++) {
+      const commit = commits[rowIdx];
+      if (!commit) continue;
       const y1 = rowCenterY(rowIdx);
       const y2 = rowCenterY(rowIdx + 1);
 
@@ -223,9 +279,11 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
         }
         ctx.stroke();
       }
-    });
+    }
 
-    commits.forEach((commit, rowIdx) => {
+    for (let rowIdx = startRow; rowIdx < endRow; rowIdx++) {
+      const commit = commits[rowIdx];
+      if (!commit) continue;
       const cx = laneX(commit.graph.lane);
       const cy = rowCenterY(rowIdx);
       const color =
@@ -234,13 +292,15 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
 
       ctx.beginPath();
       ctx.arc(cx, cy, isMerge ? 4.8 : 3.8, 0, Math.PI * 2);
-      ctx.fillStyle = isMerge ? "#0d1117" : color;
+      ctx.fillStyle = isMerge ? "var(--bg-app)" : color;
       ctx.fill();
       ctx.lineWidth = 2.1;
       ctx.strokeStyle = color;
       ctx.stroke();
-    });
-  }, [commits, graphColumnWidth, totalHeight]);
+    }
+
+    ctx.restore();
+  }, [commits, startRow, endRow, graphColumnWidth, windowHeightPx, windowTopPx]);
 
   const applySearchFilter = () => {
     onChangeQuery({
@@ -250,9 +310,81 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
     });
   };
 
+  const buildCommitContextMenu = (c: CommitGraphRow): ContextMenuEntry[] => [
+    {
+      id: "irebase",
+      label: `Interactive Rebase children of ${c.shortOid}…`,
+      onClick: () => onInteractiveRebaseFromCommit(c.oid),
+    },
+    { id: "sep1", separator: true },
+    {
+      id: "branch",
+      label: "Create Branch Here…",
+      onClick: () => onCreateBranchAtCommit(c.oid),
+    },
+    {
+      id: "tag",
+      label: "Create Tag Here…",
+      onClick: () => onCreateTagAtCommit(c.oid),
+    },
+    {
+      id: "checkout",
+      label: `Checkout ${c.shortOid} (Detached HEAD)`,
+      onClick: () => onCheckoutCommit(c.oid),
+    },
+    { id: "sep2", separator: true },
+    {
+      id: "cherry",
+      label: "Cherry-Pick Commit",
+      onClick: () => onCherryPickCommit(c.oid),
+    },
+    {
+      id: "revert",
+      label: "Revert Commit",
+      onClick: () => onRevertCommit(c.oid),
+    },
+    {
+      id: "merge",
+      label: "Merge into Current Branch",
+      onClick: () => onMergeCommit(c.oid),
+    },
+    {
+      id: "rebase",
+      label: "Rebase Current Branch onto Here",
+      onClick: () => onRebaseOntoCommit(c.oid),
+    },
+    { id: "sep3", separator: true },
+    {
+      id: "reset-soft",
+      label: "Reset Current Branch Here (Soft)",
+      onClick: () => onResetToCommit(c.oid, "soft"),
+    },
+    {
+      id: "reset-mixed",
+      label: "Reset Current Branch Here (Mixed)",
+      onClick: () => onResetToCommit(c.oid, "mixed"),
+    },
+    {
+      id: "reset-hard",
+      label: "Reset Current Branch Here (Hard — Discard All)",
+      danger: true,
+      onClick: () => onResetToCommit(c.oid, "hard"),
+    },
+    { id: "sep4", separator: true },
+    {
+      id: "copy-sha",
+      label: `Copy Full Commit SHA (${c.shortOid})`,
+      onClick: () => void navigator.clipboard?.writeText(c.oid),
+    },
+    {
+      id: "copy-subj",
+      label: "Copy Commit Summary",
+      onClick: () => void navigator.clipboard?.writeText(c.subject),
+    },
+  ];
+
   const graphMasterPane = (
     <div className="history-container">
-      {/* Filter & Search Bar */}
       <div className="history-filter-bar">
         <select
           className="input-field"
@@ -273,7 +405,15 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
           ))}
         </select>
 
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flex: 1, minWidth: 150 }}>
+        <div
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            flex: 1,
+            minWidth: 150,
+          }}
+        >
           <Search size={12} color="var(--text-muted)" />
           <input
             type="text"
@@ -289,7 +429,7 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
         <input
           type="text"
           className="input-field"
-          style={{ width: 130, padding: "3px 8px", fontSize: 11.5 }}
+          style={{ width: 120, padding: "3px 8px", fontSize: 11.5 }}
           placeholder="Author…"
           value={authorInput}
           onChange={(e) => setAuthorInput(e.target.value)}
@@ -317,58 +457,120 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
           <span>No commits match the current repository or filter.</span>
         </div>
       ) : (
-        <div className="history-scroll">
+        <div
+          ref={scrollContainerRef}
+          className="history-scroll"
+          onScroll={(e) => {
+            const target = e.currentTarget;
+            setScrollTop(target.scrollTop);
+            if (
+              hasMore &&
+              onLoadMore &&
+              !isBusy &&
+              target.scrollHeight - target.scrollTop - target.clientHeight < 180
+            ) {
+              onLoadMore();
+            }
+          }}
+        >
           <div className="history-table" style={{ height: totalHeight }}>
-            <canvas ref={canvasRef} className="graph-canvas" />
+            <canvas
+              ref={canvasRef}
+              className="graph-canvas"
+              style={{ top: windowTopPx }}
+            />
 
-            {commits.map((commit) => (
-              <div
-                key={commit.oid}
-                className={`commit-row ${
-                  selectedOid === commit.oid ? "selected" : ""
-                }`}
-                style={{ paddingLeft: graphColumnWidth }}
-                onClick={() => setSelectedOid(commit.oid)}
-              >
-                <div className="commit-subject-cell">
-                  {commit.refs.map((badge) => (
-                    <span
-                      key={`${badge.kind}:${badge.name}`}
-                      className={`ref-badge ref-${badge.kind}`}
-                    >
-                      {badge.name}
+            {visibleCommits.map((commit, offsetIdx) => {
+              const absoluteIdx = startRow + offsetIdx;
+              return (
+                <div
+                  key={commit.oid}
+                  className={`commit-row ${
+                    selectedOid === commit.oid ? "selected" : ""
+                  }`}
+                  style={{
+                    position: "absolute",
+                    top: absoluteIdx * ROW_HEIGHT,
+                    left: 0,
+                    right: 0,
+                    paddingLeft: graphColumnWidth,
+                  }}
+                  onClick={() => setSelectedOid(commit.oid)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setSelectedOid(commit.oid);
+                    setCtxMenu({ x: e.clientX, y: e.clientY, commit });
+                  }}
+                >
+                  <div className="commit-subject-cell">
+                    {commit.refs.map((badge) => (
+                      <span
+                        key={`${badge.kind}:${badge.name}`}
+                        className={`ref-badge ref-${badge.kind}`}
+                      >
+                        {badge.name}
+                      </span>
+                    ))}
+                    <span className="commit-subject-text" title={commit.subject}>
+                      {commit.subject}
                     </span>
-                  ))}
-                  <span className="commit-subject-text" title={commit.subject}>
-                    {commit.subject}
-                  </span>
+                  </div>
+
+                  {!compactJournalOnly && (
+                    <>
+                      <span
+                        className="commit-meta-author"
+                        title={`${commit.authorName} <${commit.authorEmail}>`}
+                      >
+                        {commit.authorName}
+                      </span>
+                      <span className="commit-meta-sha">{commit.shortOid}</span>
+                      <span className="commit-meta-date">
+                        {formatRelativeTime(commit.authorTimestamp)}
+                      </span>
+                    </>
+                  )}
                 </div>
-
-                {!compactJournalOnly && (
-                  <>
-                    <span
-                      className="commit-meta-author"
-                      title={`${commit.authorName} <${commit.authorEmail}>`}
-                    >
-                      {commit.authorName}
-                    </span>
-                    <span className="commit-meta-sha">{commit.shortOid}</span>
-                    <span className="commit-meta-date">
-                      {formatRelativeTime(commit.authorTimestamp)}
-                    </span>
-                  </>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
+
+          {hasMore && onLoadMore && (
+            <div style={{ padding: 10, textAlign: "center" }}>
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={isBusy}
+                onClick={onLoadMore}
+              >
+                Load more commits…
+              </button>
+            </div>
+          )}
         </div>
+      )}
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={buildCommitContextMenu(ctxMenu.commit)}
+          onClose={() => setCtxMenu(null)}
+        />
       )}
     </div>
   );
 
   if (compactJournalOnly) {
     return (
-      <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          height: "100%",
+          minHeight: 0,
+        }}
+      >
         {graphMasterPane}
         {details && (
           <div
@@ -384,16 +586,17 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
             }}
           >
             <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
-              Selected: <strong>{details.shortOid}</strong> ({details.files.length} files)
+              Selected: <strong>{details.shortOid}</strong> ({details.files.length}{" "}
+              files)
             </span>
             <div style={{ display: "flex", gap: 4 }}>
               <button
                 type="button"
                 className="btn btn-xs"
                 disabled={isBusy}
-                onClick={() => onCreateBranchAtCommit(details.oid)}
+                onClick={() => onInteractiveRebaseFromCommit(details.oid)}
               >
-                Branch
+                Interactive Rebase
               </button>
               <button
                 type="button"
@@ -422,16 +625,11 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
     <div className="history-master-detail">
       {graphMasterPane}
 
-      {/* Bottom Detail Pane: Commit Actions + Changed Files + Diff Viewer */}
       {details ? (
         <div className="commit-inspector-grid">
           <div className="commit-inspector-meta">
-            {/* Commit Operations Toolbar */}
-            <div
-              className="pane-header"
-              style={{ flexWrap: "wrap", gap: 4 }}
-            >
-              <span style={{ fontFamily: "var(--font-mono)", color: "#93c5fd" }}>
+            <div className="pane-header" style={{ flexWrap: "wrap", gap: 4 }}>
+              <span style={{ fontFamily: "var(--font-mono)", color: "var(--accent)" }}>
                 {details.shortOid}
               </span>
               <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
@@ -443,6 +641,16 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
                 >
                   <Copy size={10} />
                   <span>SHA</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={isBusy}
+                  title="Interactive Rebase all commits after this base commit"
+                  onClick={() => onInteractiveRebaseFromCommit(details.oid)}
+                >
+                  <ListOrdered size={10} />
+                  <span>Rebase -i</span>
                 </button>
                 <button
                   type="button"
@@ -489,22 +697,6 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
                   <GitMerge size={10} />
                   <span>Merge</span>
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  disabled={isBusy}
-                  onClick={() => onRebaseOntoCommit(details.oid)}
-                >
-                  Rebase
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  disabled={isBusy}
-                  onClick={() => onCheckoutCommit(details.oid)}
-                >
-                  Checkout
-                </button>
                 <select
                   className="btn btn-xs"
                   value=""
@@ -515,20 +707,19 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
                     onResetToCommit(details.oid, mode);
                   }}
                 >
-                  <option value="">Reset HEAD…</option>
-                  <option value="soft">Soft (keep staged)</option>
-                  <option value="mixed">Mixed (keep working)</option>
-                  <option value="hard">Hard (discard all!)</option>
+                  <option value="">Reset…</option>
+                  <option value="soft">Soft</option>
+                  <option value="mixed">Mixed</option>
+                  <option value="hard">Hard</option>
                 </select>
               </div>
             </div>
 
-            {/* Commit Full Message & Author Metadata */}
             <div
               style={{
                 padding: "8px 10px",
                 borderBottom: "1px solid var(--border)",
-                maxHeight: 110,
+                maxHeight: 105,
                 overflowY: "auto",
                 userSelect: "text",
               }}
@@ -555,7 +746,6 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
               </div>
             </div>
 
-            {/* Changed Files in Commit */}
             <div className="pane-header">
               <span>Changed Files ({details.files.length})</span>
             </div>
@@ -566,10 +756,14 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
               onSelect={(f) => setSelectedCommitFile(f.path)}
               onOpenBlame={onOpenBlame}
               onOpenFileHistory={onOpenFileHistory}
+              onOpenInEditor={onOpenInEditor}
+              onRevealInFinder={onRevealInFinder}
             />
           </div>
 
           <DiffViewer
+            repoPath={repoPath}
+            commitOid={details.oid}
             diff={commitDiff}
             isStagedView={false}
             readOnly
@@ -578,10 +772,14 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
             onChangeDisplayMode={onChangeDiffDisplayMode}
             onOpenBlame={onOpenBlame}
             onOpenFileHistory={onOpenFileHistory}
+            onOpenInEditor={onOpenInEditor}
+            onRevealInFinder={onRevealInFinder}
           />
         </div>
       ) : (
-        <div className="empty-state">Select a commit above to inspect changed files and diffs.</div>
+        <div className="empty-state">
+          Select or right-click a commit above to inspect diffs or rewrite history.
+        </div>
       )}
     </div>
   );

@@ -53,6 +53,18 @@ pub fn run() {
             commands::get_conflict_details,
             commands::resolve_conflict,
             commands::update_submodules,
+            commands::list_rebase_commits,
+            commands::run_interactive_rebase,
+            commands::add_gitignore_rule,
+            commands::add_worktree,
+            commands::remove_worktree,
+            commands::get_lfs_status,
+            commands::pull_lfs,
+            commands::get_image_diff,
+            commands::reveal_in_finder,
+            commands::open_in_terminal,
+            commands::open_in_editor,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Git Space Tauri application");

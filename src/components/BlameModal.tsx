@@ -1,5 +1,6 @@
 import React from "react";
 import { FileCode2, X } from "lucide-react";
+import { highlightCodeLine } from "../lib/syntax";
 import type { BlameLine } from "../types/git";
 
 interface BlameModalProps {
@@ -21,7 +22,7 @@ export const BlameModal: React.FC<BlameModalProps> = ({
       >
         <div className="modal-header">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <FileCode2 size={15} color="#58a6ff" />
+            <FileCode2 size={15} color="var(--accent)" />
             <span>Git Blame — {filePath}</span>
           </span>
           <button type="button" className="btn btn-xs btn-icon" onClick={onClose}>
@@ -31,7 +32,9 @@ export const BlameModal: React.FC<BlameModalProps> = ({
 
         <div className="diff-scroll" style={{ flex: 1 }}>
           {lines.length === 0 ? (
-            <div className="empty-state">No blame annotations available for this file.</div>
+            <div className="empty-state">
+              No blame annotations available for this file.
+            </div>
           ) : (
             lines.map((line) => {
               const dateStr = line.authorTimestamp
@@ -46,17 +49,12 @@ export const BlameModal: React.FC<BlameModalProps> = ({
                     fontFamily: "var(--font-mono)",
                     fontSize: 11.5,
                     lineHeight: "20px",
-                    borderBottom: "1px solid rgba(255,255,255,0.03)",
+                    borderBottom: "1px solid var(--border-subtle)",
                   }}
                   title={`${line.shortOid} · ${line.summary}`}
                 >
                   <span className="lineno">{line.lineNumber}</span>
-                  <span
-                    style={{
-                      paddingLeft: 8,
-                      color: "#93c5fd",
-                    }}
-                  >
+                  <span style={{ paddingLeft: 8, color: "var(--accent)" }}>
                     {line.shortOid}
                   </span>
                   <span
@@ -80,7 +78,7 @@ export const BlameModal: React.FC<BlameModalProps> = ({
                     {dateStr}
                   </span>
                   <span style={{ paddingLeft: 10, whiteSpace: "pre" }}>
-                    {line.content}
+                    {highlightCodeLine(line.content)}
                   </span>
                 </div>
               );

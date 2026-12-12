@@ -18,7 +18,9 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
+import { usePreferences } from "../lib/i18n";
 import type { BranchItem, RepositorySummary, StashItem } from "../types/git";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import type { WorkspaceViewMode } from "./TopToolbar";
 
 interface BranchFolderNode {
@@ -79,6 +81,7 @@ interface SidebarProps {
   onApplyStash: (stashRef: string, pop: boolean) => void;
   onDropStash: (stashRef: string) => void;
   onOpenSettingsModal: () => void;
+  onOpenWorktreeLfsModal: () => void;
   onOpenWorktreePath: (path: string) => void;
   onUpdateSubmodules: () => void;
 }
@@ -103,15 +106,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onApplyStash,
   onDropStash,
   onOpenSettingsModal,
+  onOpenWorktreeLfsModal,
   onOpenWorktreePath,
   onUpdateSubmodules,
 }) => {
+  const { t } = usePreferences();
   const [collapsedSections, setCollapsedSections] = useState<
     Record<string, boolean>
   >({});
   const [collapsedFolders, setCollapsedFolders] = useState<
     Record<string, boolean>
   >({});
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuEntry[];
+  } | null>(null);
 
   const dirtyCount =
     repo.status.staged.length +
@@ -127,7 +137,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [repo.branches]
   );
 
-  const localTree = useMemo(() => buildBranchTree(localBranches), [localBranches]);
+  const localTree = useMemo(
+    () => buildBranchTree(localBranches),
+    [localBranches]
+  );
   const remoteTree = useMemo(
     () => buildBranchTree(remoteBranches),
     [remoteBranches]
@@ -137,6 +150,59 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setCollapsedSections((p) => ({ ...p, [key]: !p[key] }));
   const toggleFolder = (key: string) =>
     setCollapsedFolders((p) => ({ ...p, [key]: !p[key] }));
+
+  const openBranchContextMenu = (
+    e: React.MouseEvent,
+    branch: BranchItem,
+    isRemote: boolean
+  ) => {
+    e.preventDefault();
+    const items: ContextMenuEntry[] = [];
+    if (!branch.isCurrent) {
+      items.push(
+        {
+          id: "switch",
+          label: `Checkout '${branch.name}'`,
+          onClick: () => onCheckoutBranch(branch.name, isRemote),
+        },
+        {
+          id: "merge",
+          label: `Merge '${branch.name}' into '${repo.status.branch.head}'`,
+          onClick: () => onMergeBranch(branch.name),
+        },
+        {
+          id: "rebase",
+          label: `Rebase '${repo.status.branch.head}' onto '${branch.name}'`,
+          onClick: () => onRebaseOnto(branch.name),
+        }
+      );
+    }
+    if (!isRemote) {
+      items.push({ id: "sep1", separator: true });
+      items.push({
+        id: "rename",
+        label: "Rename Branch…",
+        onClick: () => onRenameBranch(branch.name),
+      });
+      if (!branch.isCurrent) {
+        items.push({
+          id: "delete",
+          label: "Delete Branch…",
+          danger: true,
+          onClick: () => onDeleteBranch(branch.name),
+        });
+      }
+    }
+    items.push(
+      { id: "sep2", separator: true },
+      {
+        id: "copy",
+        label: "Copy Branch Name",
+        onClick: () => void navigator.clipboard?.writeText(branch.name),
+      }
+    );
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
+  };
 
   const renderBranchTree = (
     node: BranchFolderNode,
@@ -165,9 +231,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <ChevronDown size={12} />
                 )}
                 {isRemote ? (
-                  <Cloud size={12} color="#a371f7" />
+                  <Cloud size={12} color="var(--purple)" />
                 ) : (
-                  <Folder size={12} color="#58a6ff" />
+                  <Folder size={12} color="var(--accent)" />
                 )}
                 <span>{folder.name}</span>
               </div>
@@ -187,22 +253,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onDoubleClick={() =>
                 !isBusy && onCheckoutBranch(branch.name, isRemote)
               }
+              onContextMenu={(e) => openBranchContextMenu(e, branch, isRemote)}
             >
               <span className="sidebar-item-left">
                 <GitBranch
                   size={12}
                   color={
                     branch.isCurrent
-                      ? "#3fb950"
+                      ? "var(--green)"
                       : isRemote
-                      ? "#a371f7"
+                      ? "var(--purple)"
                       : undefined
                   }
                 />
                 <span
                   style={{
                     fontWeight: branch.isCurrent ? 700 : 400,
-                    color: branch.isCurrent ? "#ffffff" : undefined,
+                    color: branch.isCurrent ? "var(--text-primary)" : undefined,
                   }}
                 >
                   {leafName}
@@ -211,7 +278,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
               <span
                 className="sidebar-oid"
-                style={{ fontSize: 10.5, opacity: 0.55, fontFamily: "var(--font-mono)" }}
+                style={{
+                  fontSize: 10.5,
+                  opacity: 0.55,
+                  fontFamily: "var(--font-mono)",
+                }}
               >
                 {branch.shortOid}
               </span>
@@ -223,7 +294,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       type="button"
                       className="btn btn-xs"
                       disabled={isBusy}
-                      title={`Checkout ${branch.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         onCheckoutBranch(branch.name, isRemote);
@@ -235,25 +305,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       type="button"
                       className="btn btn-xs btn-icon"
                       disabled={isBusy}
-                      title={`Merge '${branch.name}' into current branch`}
+                      title={`Merge '${branch.name}'`}
                       onClick={(e) => {
                         e.stopPropagation();
                         onMergeBranch(branch.name);
                       }}
                     >
                       <GitMerge size={11} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      disabled={isBusy}
-                      title={`Rebase current branch onto '${branch.name}'`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRebaseOnto(branch.name);
-                      }}
-                    >
-                      Rebase
                     </button>
                   </>
                 )}
@@ -294,27 +352,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="sidebar">
-      {/* WORKSPACE VIEWS */}
+    <aside className="sidebar" style={{ width: "100%", borderRight: "none" }}>
       <div>
         <div className="sidebar-section-header">
           <span>Workspace</span>
         </div>
         <button
           type="button"
-          className={`sidebar-item ${viewMode === "working-copy" ? "active" : ""}`}
+          className={`sidebar-item ${
+            viewMode === "working-copy" ? "active" : ""
+          }`}
           onClick={() => onChangeViewMode("working-copy")}
         >
           <span className="sidebar-item-left">
             <FileDiff size={13} />
-            <span>Working Copy</span>
+            <span>{t.workingCopy}</span>
           </span>
           {dirtyCount > 0 && (
             <span
               className="badge-count"
               style={
                 repo.status.conflicted.length > 0
-                  ? { background: "rgba(248,81,73,0.3)", color: "#ff948d" }
+                  ? { background: "var(--red-bg)", color: "var(--red)" }
                   : undefined
               }
             >
@@ -330,18 +389,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <span className="sidebar-item-left">
             <History size={13} />
-            <span>Log / Commit Graph</span>
+            <span>{t.logGraph}</span>
           </span>
         </button>
 
         <button
           type="button"
-          className={`sidebar-item ${viewMode === "smart-unified" ? "active" : ""}`}
+          className={`sidebar-item ${
+            viewMode === "smart-unified" ? "active" : ""
+          }`}
           onClick={() => onChangeViewMode("smart-unified")}
         >
           <span className="sidebar-item-left">
             <LayoutGrid size={13} />
-            <span>SmartGit All-in-One</span>
+            <span>{t.smartAllInOne}</span>
           </span>
         </button>
       </div>
@@ -352,7 +413,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="sidebar-section-header"
           onClick={() => toggleSection("branches")}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <span
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
             {collapsedSections.branches ? (
               <ChevronRight size={11} />
             ) : (
@@ -381,7 +444,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="sidebar-section-header"
           onClick={() => toggleSection("remotes")}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <span
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
             {collapsedSections.remotes ? (
               <ChevronRight size={11} />
             ) : (
@@ -410,7 +475,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="sidebar-section-header"
           onClick={() => toggleSection("tags")}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <span
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
             {collapsedSections.tags ? (
               <ChevronRight size={11} />
             ) : (
@@ -438,12 +505,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title={tag.message ? `${tag.name}: ${tag.message}` : tag.name}
             >
               <span className="sidebar-item-left">
-                <Tag size={12} color="#e3b341" />
+                <Tag size={12} color="var(--amber)" />
                 <span>{tag.name}</span>
               </span>
               <span
                 className="sidebar-oid"
-                style={{ fontSize: 10.5, opacity: 0.55, fontFamily: "var(--font-mono)" }}
+                style={{
+                  fontSize: 10.5,
+                  opacity: 0.55,
+                  fontFamily: "var(--font-mono)",
+                }}
               >
                 {tag.shortOid}
               </span>
@@ -475,7 +546,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="sidebar-section-header"
           onClick={() => toggleSection("stashes")}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <span
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
             {collapsedSections.stashes ? (
               <ChevronRight size={11} />
             ) : (
@@ -518,7 +591,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   className="btn btn-xs"
                   disabled={isBusy}
-                  title="Pop Stash (Apply & Drop)"
                   onClick={(e) => {
                     e.stopPropagation();
                     onApplyStash(stash.reference, true);
@@ -530,7 +602,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   className="btn btn-xs"
                   disabled={isBusy}
-                  title="Apply Stash (Keep in list)"
                   onClick={(e) => {
                     e.stopPropagation();
                     onApplyStash(stash.reference, false);
@@ -542,7 +613,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   className="btn btn-xs btn-danger btn-icon"
                   disabled={isBusy}
-                  title="Drop Stash"
                   onClick={(e) => {
                     e.stopPropagation();
                     onDropStash(stash.reference);
@@ -555,13 +625,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ))}
       </div>
 
-      {/* WORKTREES (SmartGit Power Feature) */}
-      {repo.worktrees.length > 1 && (
-        <div>
-          <div className="sidebar-section-header">
-            <span>Worktrees ({repo.worktrees.length})</span>
-          </div>
-          {repo.worktrees.map((wt) => (
+      {/* WORKTREES */}
+      <div>
+        <div
+          className="sidebar-section-header"
+          onClick={onOpenWorktreeLfsModal}
+        >
+          <span>Worktrees ({repo.worktrees.length})</span>
+          <Plus size={11} />
+        </div>
+        {repo.worktrees.length > 1 &&
+          repo.worktrees.map((wt) => (
             <div
               key={wt.path}
               className="sidebar-item"
@@ -569,13 +643,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onOpenWorktreePath(wt.path)}
             >
               <span className="sidebar-item-left">
-                <FolderTree size={12} color="#3fb950" />
+                <FolderTree size={12} color="var(--green)" />
                 <span>{wt.branch ?? wt.headShortOid}</span>
               </span>
             </div>
           ))}
-        </div>
-      )}
+      </div>
 
       {/* SUBMODULES */}
       {repo.submodules.length > 0 && (
@@ -585,7 +658,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               className="btn btn-xs btn-icon"
-              title="Update & Sync Submodules"
               onClick={onUpdateSubmodules}
             >
               <RefreshCw size={10} />
@@ -601,6 +673,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ))}
         </div>
+      )}
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={ctxMenu.items}
+          onClose={() => setCtxMenu(null)}
+        />
       )}
     </aside>
   );

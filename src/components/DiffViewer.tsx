@@ -1,6 +1,22 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Columns2, FileCode2, History, Rows3, Trash2 } from "lucide-react";
-import type { DiffHunk, DiffLine, FileDiff } from "../types/git";
+import {
+  Columns2,
+  ExternalLink,
+  FileCode2,
+  FolderOpen,
+  History,
+  Image as ImageIcon,
+  Rows3,
+  Trash2,
+} from "lucide-react";
+import { gitApi } from "../lib/ipc";
+import { highlightCodeLine } from "../lib/syntax";
+import type {
+  DiffHunk,
+  DiffLine,
+  FileDiff,
+  ImageDiffPayload,
+} from "../types/git";
 
 export type DiffDisplayMode = "unified" | "split";
 
@@ -9,9 +25,15 @@ interface SplitRow {
   right: DiffLine | null;
 }
 
-/**
- * Pairs adjacent Deletion + Addition blocks side-by-side (SmartGit / GitHub Split Diff layout).
- */
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i;
+
+function formatFileSize(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function buildSplitRows(hunk: DiffHunk): SplitRow[] {
   const rows: SplitRow[] = [];
   let i = 0;
@@ -50,6 +72,8 @@ function buildSplitRows(hunk: DiffHunk): SplitRow[] {
 }
 
 interface DiffViewerProps {
+  repoPath?: string;
+  commitOid?: string | null;
   diff: FileDiff | null;
   isStagedView: boolean;
   readOnly?: boolean;
@@ -64,9 +88,13 @@ interface DiffViewerProps {
   ) => void;
   onOpenBlame?: (filePath: string) => void;
   onOpenFileHistory?: (filePath: string) => void;
+  onOpenInEditor?: (filePath: string) => void;
+  onRevealInFinder?: (filePath: string) => void;
 }
 
 export const DiffViewer: React.FC<DiffViewerProps> = ({
+  repoPath,
+  commitOid = null,
   diff,
   isStagedView,
   readOnly = false,
@@ -76,14 +104,46 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   onApplyHunkOrLines,
   onOpenBlame,
   onOpenFileHistory,
+  onOpenInEditor,
+  onRevealInFinder,
 }) => {
-  const [selectedByHunk, setSelectedByHunk] = useState<Record<number, number[]>>(
-    {}
+  const [selectedByHunk, setSelectedByHunk] = useState<
+    Record<number, number[]>
+  >({});
+  const [imagePayload, setImagePayload] = useState<ImageDiffPayload | null>(
+    null
   );
+  const [imageMode, setImageMode] = useState<"side-by-side" | "blend">(
+    "side-by-side"
+  );
+  const [blendAlpha, setBlendAlpha] = useState(50);
 
   useEffect(() => {
     setSelectedByHunk({});
   }, [diff?.newPath, isStagedView, diff?.hunks.length]);
+
+  const isImageFile = Boolean(
+    diff?.newPath && IMAGE_EXT_RE.test(diff.newPath)
+  );
+
+  useEffect(() => {
+    if (!repoPath || !diff?.newPath || !isImageFile) {
+      setImagePayload(null);
+      return;
+    }
+    let cancelled = false;
+    void gitApi
+      .getImageDiff(repoPath, diff.newPath, isStagedView, commitOid)
+      .then((payload) => {
+        if (!cancelled) setImagePayload(payload);
+      })
+      .catch(() => {
+        if (!cancelled) setImagePayload(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repoPath, diff?.newPath, isImageFile, isStagedView, commitOid]);
 
   const splitRowsByHunk = useMemo(() => {
     if (!diff || displayMode !== "split") return {};
@@ -128,15 +188,36 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           )}
         </span>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          {diff && diff.oldPath !== "/dev/null" && onOpenBlame && (
+        <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+          {diff && onOpenInEditor && (
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => onOpenInEditor(diff.newPath)}
+              title="Open file in VS Code / Cursor"
+            >
+              <ExternalLink size={11} />
+              <span>Edit</span>
+            </button>
+          )}
+          {diff && onRevealInFinder && (
+            <button
+              type="button"
+              className="btn btn-xs btn-icon"
+              onClick={() => onRevealInFinder(diff.newPath)}
+              title="Reveal in Finder / Explorer"
+            >
+              <FolderOpen size={11} />
+            </button>
+          )}
+          {diff && diff.oldPath !== "/dev/null" && !isImageFile && onOpenBlame && (
             <button
               type="button"
               className="btn btn-xs"
               onClick={() => onOpenBlame(diff.newPath)}
               title="Inspect line-by-line Git Blame"
             >
-              <FileCode2 size={12} />
+              <FileCode2 size={11} />
               <span>Blame</span>
             </button>
           )}
@@ -147,40 +228,136 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
               onClick={() => onOpenFileHistory(diff.newPath)}
               title="Filter Commit Graph to this file"
             >
-              <History size={12} />
+              <History size={11} />
               <span>History</span>
             </button>
           )}
 
-          <div className="segmented-control">
-            <button
-              type="button"
-              className={`segmented-btn ${displayMode === "unified" ? "active" : ""}`}
-              onClick={() => onChangeDisplayMode("unified")}
-              title="SourceTree Unified Diff"
-            >
-              <Rows3 size={12} />
-              <span>Unified</span>
-            </button>
-            <button
-              type="button"
-              className={`segmented-btn ${displayMode === "split" ? "active" : ""}`}
-              onClick={() => onChangeDisplayMode("split")}
-              title="SmartGit Side-by-Side Split Diff"
-            >
-              <Columns2 size={12} />
-              <span>Split</span>
-            </button>
-          </div>
+          {!isImageFile && (
+            <div className="segmented-control">
+              <button
+                type="button"
+                className={`segmented-btn ${displayMode === "unified" ? "active" : ""}`}
+                onClick={() => onChangeDisplayMode("unified")}
+              >
+                <Rows3 size={12} />
+                <span>Unified</span>
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${displayMode === "split" ? "active" : ""}`}
+                onClick={() => onChangeDisplayMode("split")}
+              >
+                <Columns2 size={12} />
+                <span>Split</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       {!diff ? (
         <div className="empty-state">
           <span>
-            Select a file to inspect differences
-            {!readOnly ? " or click +/- lines to stage, unstage, or discard individual lines." : "."}
+            Select a file to inspect syntax-highlighted diffs
+            {!readOnly ? " or click +/- lines to stage, unstage, or discard lines." : "."}
           </span>
+        </div>
+      ) : isImageFile && imagePayload ? (
+        <div className="diff-scroll">
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "8px 16px",
+              borderBottom: "1px solid var(--border)",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+              <ImageIcon size={14} color="var(--accent)" />
+              <span>Visual Image Diff ({imagePayload.mimeType})</span>
+            </span>
+
+            {imagePayload.oldDataUrl && imagePayload.newDataUrl && (
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {imageMode === "blend" && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5 }}>
+                    <span>Before</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={blendAlpha}
+                      onChange={(e) => setBlendAlpha(Number(e.target.value))}
+                    />
+                    <span>After ({blendAlpha}%)</span>
+                  </label>
+                )}
+                <div className="segmented-control">
+                  <button
+                    type="button"
+                    className={`segmented-btn ${imageMode === "side-by-side" ? "active" : ""}`}
+                    onClick={() => setImageMode("side-by-side")}
+                  >
+                    2-Up
+                  </button>
+                  <button
+                    type="button"
+                    className={`segmented-btn ${imageMode === "blend" ? "active" : ""}`}
+                    onClick={() => setImageMode("blend")}
+                  >
+                    Onion Blend
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {imageMode === "blend" &&
+          imagePayload.oldDataUrl &&
+          imagePayload.newDataUrl ? (
+            <div style={{ padding: 16 }}>
+              <div className="image-diff-card">
+                <div className="image-checkerboard" style={{ position: "relative" }}>
+                  <img src={imagePayload.oldDataUrl} alt="Before" />
+                  <img
+                    src={imagePayload.newDataUrl}
+                    alt="After"
+                    style={{
+                      position: "absolute",
+                      opacity: blendAlpha / 100,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="image-diff-grid">
+              {imagePayload.oldDataUrl && (
+                <div className="image-diff-card">
+                  <div className="pane-header">
+                    <span style={{ color: "var(--red)" }}>Before</span>
+                    <span>{formatFileSize(imagePayload.oldSizeBytes)}</span>
+                  </div>
+                  <div className="image-checkerboard">
+                    <img src={imagePayload.oldDataUrl} alt="Before" />
+                  </div>
+                </div>
+              )}
+              {imagePayload.newDataUrl && (
+                <div className="image-diff-card">
+                  <div className="pane-header">
+                    <span style={{ color: "var(--green)" }}>After</span>
+                    <span>{formatFileSize(imagePayload.newSizeBytes)}</span>
+                  </div>
+                  <div className="image-checkerboard">
+                    <img src={imagePayload.newDataUrl} alt="After" />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : diff.isBinary ? (
         <div className="empty-state">Binary file changed — text diff is omitted.</div>
@@ -190,12 +367,21 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
         <div className="diff-scroll">
           {diff.hunks.map((hunk) => {
             const selectedLines = selectedByHunk[hunk.index] ?? [];
-            const canPatch = !readOnly && Boolean(onApplyHunkOrLines) && diff.oldPath !== "/dev/null";
+            const canPatch =
+              !readOnly &&
+              Boolean(onApplyHunkOrLines) &&
+              diff.oldPath !== "/dev/null";
 
             return (
               <div key={hunk.index} className="hunk-block">
                 <div className="hunk-toolbar">
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span
+                    style={{
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
                     {hunk.header}
                   </span>
 
@@ -209,7 +395,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                               className="btn btn-xs btn-danger"
                               disabled={isBusy}
                               onClick={() =>
-                                onApplyHunkOrLines(hunk.index, selectedLines, false, true)
+                                onApplyHunkOrLines(
+                                  hunk.index,
+                                  selectedLines,
+                                  false,
+                                  true
+                                )
                               }
                             >
                               <Trash2 size={11} />
@@ -242,7 +433,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                           className="btn btn-xs btn-danger"
                           disabled={isBusy}
                           onClick={() => {
-                            if (window.confirm("Discard this entire hunk from working tree?")) {
+                            if (
+                              window.confirm(
+                                "Discard this entire hunk from working tree?"
+                              )
+                            ) {
                               onApplyHunkOrLines(hunk.index, null, false, true);
                             }
                           }}
@@ -255,7 +450,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                         className="btn btn-xs"
                         disabled={isBusy}
                         onClick={() =>
-                          onApplyHunkOrLines(hunk.index, null, isStagedView, false)
+                          onApplyHunkOrLines(
+                            hunk.index,
+                            null,
+                            isStagedView,
+                            false
+                          )
                         }
                       >
                         {isStagedView ? "Unstage Hunk" : "Stage Hunk"}
@@ -291,7 +491,9 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                           <span className="lineno">{line.oldLineno ?? ""}</span>
                           <span className="lineno">{line.newLineno ?? ""}</span>
                           <span className="diff-sign">{sign}</span>
-                          <span className="diff-code">{line.content}</span>
+                          <span className="diff-code">
+                            {highlightCodeLine(line.content)}
+                          </span>
                         </div>
                       );
                     })
@@ -299,26 +501,43 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                       const leftChange = pair.left?.kind === "deletion";
                       const rightChange = pair.right?.kind === "addition";
                       const leftSelected =
-                        pair.left != null && selectedLines.includes(pair.left.index);
+                        pair.left != null &&
+                        selectedLines.includes(pair.left.index);
                       const rightSelected =
-                        pair.right != null && selectedLines.includes(pair.right.index);
+                        pair.right != null &&
+                        selectedLines.includes(pair.right.index);
 
                       return (
                         <div key={rIdx} className="diff-split-row">
-                          {/* Left (Old / Base) */}
                           <span
-                            className={`lineno ${leftChange ? "diff-cell-del" : pair.left ? "" : "diff-split-empty"}`}
+                            className={`lineno ${
+                              leftChange
+                                ? "diff-cell-del"
+                                : pair.left
+                                ? ""
+                                : "diff-split-empty"
+                            }`}
                           >
                             {pair.left?.oldLineno ?? ""}
                           </span>
                           <span
-                            className={`diff-sign ${leftChange ? "diff-cell-del" : pair.left ? "" : "diff-split-empty"}`}
+                            className={`diff-sign ${
+                              leftChange
+                                ? "diff-cell-del"
+                                : pair.left
+                                ? ""
+                                : "diff-split-empty"
+                            }`}
                           >
                             {leftChange ? "-" : pair.left ? " " : ""}
                           </span>
                           <span
                             className={`diff-split-cell ${
-                              leftChange ? "diff-cell-del" : pair.left ? "" : "diff-split-empty"
+                              leftChange
+                                ? "diff-cell-del"
+                                : pair.left
+                                ? ""
+                                : "diff-split-empty"
                             } ${canPatch && leftChange ? "diff-clickable" : ""} ${
                               leftSelected ? "line-selected" : ""
                             }`}
@@ -329,33 +548,52 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                               }
                             }}
                           >
-                            {pair.left?.content ?? ""}
+                            {pair.left
+                              ? highlightCodeLine(pair.left.content)
+                              : ""}
                           </span>
 
-                          {/* Right (New / Working) */}
                           <span
-                            className={`lineno ${rightChange ? "diff-cell-add" : pair.right ? "" : "diff-split-empty"}`}
+                            className={`lineno ${
+                              rightChange
+                                ? "diff-cell-add"
+                                : pair.right
+                                ? ""
+                                : "diff-split-empty"
+                            }`}
                           >
                             {pair.right?.newLineno ?? ""}
                           </span>
                           <span
-                            className={`diff-sign ${rightChange ? "diff-cell-add" : pair.right ? "" : "diff-split-empty"}`}
+                            className={`diff-sign ${
+                              rightChange
+                                ? "diff-cell-add"
+                                : pair.right
+                                ? ""
+                                : "diff-split-empty"
+                            }`}
                           >
                             {rightChange ? "+" : pair.right ? " " : ""}
                           </span>
                           <span
                             className={`diff-split-cell ${
-                              rightChange ? "diff-cell-add" : pair.right ? "" : "diff-split-empty"
-                            } ${canPatch && rightChange ? "diff-clickable" : ""} ${
-                              rightSelected ? "line-selected" : ""
-                            }`}
+                              rightChange
+                                ? "diff-cell-add"
+                                : pair.right
+                                ? ""
+                                : "diff-split-empty"
+                            } ${
+                              canPatch && rightChange ? "diff-clickable" : ""
+                            } ${rightSelected ? "line-selected" : ""}`}
                             onClick={() => {
                               if (canPatch && rightChange && pair.right) {
                                 toggleLineSelection(hunk.index, pair.right.index);
                               }
                             }}
                           >
-                            {pair.right?.content ?? ""}
+                            {pair.right
+                              ? highlightCodeLine(pair.right.content)
+                              : ""}
                           </span>
                         </div>
                       );
