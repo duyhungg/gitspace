@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  Activity,
   Archive,
   ChevronDown,
   ChevronRight,
@@ -470,6 +471,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="sidebar-item-left">
             <GitPullRequest size={13} />
             <span>Pull Requests</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`sidebar-item ${
+            viewMode === "pipelines" ? "active" : ""
+          }`}
+          onClick={() => onChangeViewMode("pipelines")}
+        >
+          <span className="sidebar-item-left">
+            <Activity size={13} />
+            <span>CI / Pipelines</span>
           </span>
         </button>
       </div>

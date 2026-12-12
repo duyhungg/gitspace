@@ -6,7 +6,8 @@ use source_space_git_engine::error::GitResult;
 use source_space_git_engine::extras::{ImageDiffPayload, LfsStatusPayload};
 use source_space_git_engine::gitflow::{GitFlowConfig, GitFlowKind};
 use source_space_git_engine::hosting::{
-    HostingRemoteInfo, PullRequestDetail, PullRequestSummary,
+    HostingRemoteInfo, PipelineJobSummary, PipelineRunSummary, PullRequestDetail,
+    PullRequestSummary,
 };
 use source_space_git_engine::inspect::{
     BlameLine, CommitDetails, ConflictFileDetails, ConflictResolution,
@@ -541,6 +542,63 @@ pub async fn clear_index_lock(
 ) -> GitResult<bool> {
     let engine = state.engine()?;
     engine.clear_index_lock(Path::new(&repo_path)).await
+}
+
+#[tauri::command]
+pub async fn list_pipeline_runs(
+    state: State<'_, AppState>,
+    repo_path: String,
+    branch_filter: Option<String>,
+    token: Option<String>,
+) -> GitResult<Vec<PipelineRunSummary>> {
+    let engine = state.engine()?;
+    engine
+        .list_pipeline_runs(
+            Path::new(&repo_path),
+            branch_filter.as_deref(),
+            token.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn get_pipeline_jobs(
+    state: State<'_, AppState>,
+    repo_path: String,
+    run_id: u64,
+    token: Option<String>,
+) -> GitResult<Vec<PipelineJobSummary>> {
+    let engine = state.engine()?;
+    engine
+        .get_pipeline_jobs(Path::new(&repo_path), run_id, token.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn rerun_pipeline(
+    state: State<'_, AppState>,
+    repo_path: String,
+    run_id: u64,
+    failed_only: bool,
+    token: Option<String>,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine
+        .rerun_pipeline(Path::new(&repo_path), run_id, failed_only, token.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn cancel_pipeline(
+    state: State<'_, AppState>,
+    repo_path: String,
+    run_id: u64,
+    token: Option<String>,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine
+        .cancel_pipeline(Path::new(&repo_path), run_id, token.as_deref())
+        .await
 }
 
 #[tauri::command]

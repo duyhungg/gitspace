@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Activity,
   Archive,
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -38,6 +39,7 @@ export type WorkspaceViewMode =
   | "history"
   | "smart-unified"
   | "pull-requests"
+  | "pipelines"
   | "stash";
 
 interface TopToolbarProps {
@@ -425,6 +427,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               >
                 <GitPullRequest size={12} />
                 <span>PRs</span>
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${
+                  viewMode === "pipelines" ? "active" : ""
+                }`}
+                onClick={() => onChangeViewMode("pipelines")}
+                title="GitHub Actions / GitLab Pipelines (⌘5)"
+              >
+                <Activity size={12} />
+                <span>CI/CD</span>
               </button>
             </div>
           )}

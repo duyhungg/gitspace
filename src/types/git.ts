@@ -261,6 +261,37 @@ export interface PullRequestDetail {
   comments: PullRequestComment[];
 }
 
+export interface PipelineRunSummary {
+  id: number;
+  name: string;
+  displayTitle: string;
+  status: string;
+  branch: string;
+  shortSha: string;
+  actor: string;
+  event: string;
+  htmlUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PipelineStepSummary {
+  name: string;
+  status: string;
+  number: number;
+}
+
+export interface PipelineJobSummary {
+  id: number;
+  name: string;
+  stage: string;
+  status: string;
+  htmlUrl: string;
+  startedAt: string;
+  completedAt: string;
+  steps: PipelineStepSummary[];
+}
+
 export interface CommitFileDelta {
   path: string;
   originalPath: string | null;

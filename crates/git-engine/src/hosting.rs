@@ -70,6 +70,43 @@ pub struct PullRequestDetail {
     pub comments: Vec<PullRequestComment>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineRunSummary {
+    pub id: u64,
+    pub name: String,
+    pub display_title: String,
+    pub status: String,
+    pub branch: String,
+    pub short_sha: String,
+    pub actor: String,
+    pub event: String,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStepSummary {
+    pub name: String,
+    pub status: String,
+    pub number: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineJobSummary {
+    pub id: u64,
+    pub name: String,
+    pub stage: String,
+    pub status: String,
+    pub html_url: String,
+    pub started_at: String,
+    pub completed_at: String,
+    pub steps: Vec<PipelineStepSummary>,
+}
+
 /// Parse GitHub or GitLab remote URL (HTTPS or SSH) into provider info.
 pub fn parse_hosting_remote_url(remote_url: &str) -> HostingRemoteInfo {
     let trimmed = remote_url.trim();
@@ -819,6 +856,372 @@ pub fn pr_fetch_refspec(provider: &HostingProviderKind, number: u64, local_branc
     match provider {
         HostingProviderKind::Gitlab => format!("merge-requests/{}/head:{}", number, local_branch),
         _ => format!("pull/{}/head:{}", number, local_branch),
+    }
+}
+
+fn normalize_ci_status(status: &str, conclusion: Option<&str>) -> String {
+    if let Some(c) = conclusion.filter(|s| !s.is_empty()) {
+        return match c {
+            "success" => "success".to_string(),
+            "failure" | "timed_out" | "action_required" => "failed".to_string(),
+            "cancelled" | "skipped" | "neutral" | "stale" => "cancelled".to_string(),
+            other => other.to_string(),
+        };
+    }
+    match status {
+        "completed" | "success" | "passed" => "success".to_string(),
+        "failed" | "failure" => "failed".to_string(),
+        "in_progress" | "running" => "running".to_string(),
+        "queued" | "pending" | "waiting" | "created" | "preparing" | "requested" => {
+            "queued".to_string()
+        }
+        "canceled" | "cancelled" | "skipped" | "manual" => "cancelled".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub async fn list_pipeline_runs_api(
+    info: &HostingRemoteInfo,
+    branch_filter: Option<&str>,
+    user_token: Option<&str>,
+) -> GitResult<Vec<PipelineRunSummary>> {
+    let token = resolve_token(info, user_token).await;
+    let clean_branch = branch_filter.map(|s| s.trim()).filter(|s| !s.is_empty());
+
+    match info.provider {
+        HostingProviderKind::Github => {
+            let mut url = format!(
+                "https://api.github.com/repos/{}/{}/actions/runs?per_page=35",
+                info.owner, info.repo
+            );
+            if let Some(b) = clean_branch {
+                url.push_str(&format!("&branch={}", url_encode_path(b)));
+            }
+            let val = curl_json("GET", &url, &github_headers(token.as_deref()), None).await?;
+            let runs = val
+                .get("workflow_runs")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|r| {
+                            let raw_status = r.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                            let raw_conclusion = r.get("conclusion").and_then(|x| x.as_str());
+                            let sha = r.get("head_sha").and_then(|x| x.as_str()).unwrap_or("");
+                            PipelineRunSummary {
+                                id: r.get("id").and_then(|x| x.as_u64()).unwrap_or(0),
+                                name: r
+                                    .get("name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("Workflow")
+                                    .to_string(),
+                                display_title: r
+                                    .get("display_title")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                status: normalize_ci_status(raw_status, raw_conclusion),
+                                branch: r
+                                    .get("head_branch")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                short_sha: sha.chars().take(7).collect(),
+                                actor: r
+                                    .get("actor")
+                                    .and_then(|a| a.get("login"))
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                event: r
+                                    .get("event")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("push")
+                                    .to_string(),
+                                html_url: r
+                                    .get("html_url")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                created_at: r
+                                    .get("created_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                updated_at: r
+                                    .get("updated_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(runs)
+        }
+        HostingProviderKind::Gitlab => {
+            let encoded = url_encode_path(&info.project_path);
+            let mut url = format!(
+                "https://{}/api/v4/projects/{}/pipelines?per_page=35",
+                info.host, encoded
+            );
+            if let Some(b) = clean_branch {
+                url.push_str(&format!("&ref={}", url_encode_path(b)));
+            }
+            let val = curl_json("GET", &url, &gitlab_headers(token.as_deref()), None).await?;
+            let runs = val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .map(|p| {
+                            let id = p.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                            let raw_status = p.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                            let sha = p.get("sha").and_then(|x| x.as_str()).unwrap_or("");
+                            let branch = p.get("ref").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            let source = p.get("source").and_then(|x| x.as_str()).unwrap_or("push").to_string();
+                            PipelineRunSummary {
+                                id,
+                                name: format!("Pipeline #{}", id),
+                                display_title: format!("{} ({})", branch, source),
+                                status: normalize_ci_status(raw_status, None),
+                                branch,
+                                short_sha: sha.chars().take(7).collect(),
+                                actor: String::new(),
+                                event: source,
+                                html_url: p
+                                    .get("web_url")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                created_at: p
+                                    .get("created_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                updated_at: p
+                                    .get("updated_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(runs)
+        }
+        HostingProviderKind::Unknown => Err(GitError::ParseError(
+            "Unsupported remote host. Configure a GitHub or GitLab remote URL.".to_string(),
+        )),
+    }
+}
+
+pub async fn get_pipeline_jobs_api(
+    info: &HostingRemoteInfo,
+    run_id: u64,
+    user_token: Option<&str>,
+) -> GitResult<Vec<PipelineJobSummary>> {
+    let token = resolve_token(info, user_token).await;
+    match info.provider {
+        HostingProviderKind::Github => {
+            let url = format!(
+                "https://api.github.com/repos/{}/{}/actions/runs/{}/jobs?per_page=50",
+                info.owner, info.repo, run_id
+            );
+            let val = curl_json("GET", &url, &github_headers(token.as_deref()), None).await?;
+            let jobs = val
+                .get("jobs")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|j| {
+                            let raw_status = j.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                            let raw_conclusion = j.get("conclusion").and_then(|x| x.as_str());
+                            let steps = j
+                                .get("steps")
+                                .and_then(|x| x.as_array())
+                                .map(|sarr| {
+                                    sarr.iter()
+                                        .map(|s| {
+                                            let ss = s.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                                            let sc = s.get("conclusion").and_then(|x| x.as_str());
+                                            PipelineStepSummary {
+                                                name: s
+                                                    .get("name")
+                                                    .and_then(|x| x.as_str())
+                                                    .unwrap_or("")
+                                                    .to_string(),
+                                                status: normalize_ci_status(ss, sc),
+                                                number: s
+                                                    .get("number")
+                                                    .and_then(|x| x.as_u64())
+                                                    .unwrap_or(0),
+                                            }
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+
+                            PipelineJobSummary {
+                                id: j.get("id").and_then(|x| x.as_u64()).unwrap_or(0),
+                                name: j
+                                    .get("name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("Job")
+                                    .to_string(),
+                                stage: "job".to_string(),
+                                status: normalize_ci_status(raw_status, raw_conclusion),
+                                html_url: j
+                                    .get("html_url")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                started_at: j
+                                    .get("started_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                completed_at: j
+                                    .get("completed_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                steps,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(jobs)
+        }
+        HostingProviderKind::Gitlab => {
+            let encoded = url_encode_path(&info.project_path);
+            let url = format!(
+                "https://{}/api/v4/projects/{}/pipelines/{}/jobs?per_page=50",
+                info.host, encoded, run_id
+            );
+            let val = curl_json("GET", &url, &gitlab_headers(token.as_deref()), None).await?;
+            let jobs = val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .map(|j| {
+                            let raw_status = j.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                            PipelineJobSummary {
+                                id: j.get("id").and_then(|x| x.as_u64()).unwrap_or(0),
+                                name: j
+                                    .get("name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("Job")
+                                    .to_string(),
+                                stage: j
+                                    .get("stage")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("stage")
+                                    .to_string(),
+                                status: normalize_ci_status(raw_status, None),
+                                html_url: j
+                                    .get("web_url")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                started_at: j
+                                    .get("started_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                completed_at: j
+                                    .get("finished_at")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                steps: Vec::new(),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(jobs)
+        }
+        HostingProviderKind::Unknown => Err(GitError::ParseError(
+            "Unsupported remote host.".to_string(),
+        )),
+    }
+}
+
+pub async fn rerun_pipeline_api(
+    info: &HostingRemoteInfo,
+    run_id: u64,
+    failed_only: bool,
+    user_token: Option<&str>,
+) -> GitResult<()> {
+    let token = resolve_token(info, user_token).await;
+    if token.is_none() {
+        return Err(GitError::ParseError(
+            "Authentication required to re-run workflows or pipelines.".to_string(),
+        ));
+    }
+    match info.provider {
+        HostingProviderKind::Github => {
+            let suffix = if failed_only {
+                "rerun-failed-jobs"
+            } else {
+                "rerun"
+            };
+            let url = format!(
+                "https://api.github.com/repos/{}/{}/actions/runs/{}/{}",
+                info.owner, info.repo, run_id, suffix
+            );
+            curl_json("POST", &url, &github_headers(token.as_deref()), None).await?;
+            Ok(())
+        }
+        HostingProviderKind::Gitlab => {
+            let encoded = url_encode_path(&info.project_path);
+            let url = format!(
+                "https://{}/api/v4/projects/{}/pipelines/{}/retry",
+                info.host, encoded, run_id
+            );
+            curl_json("POST", &url, &gitlab_headers(token.as_deref()), None).await?;
+            Ok(())
+        }
+        HostingProviderKind::Unknown => Err(GitError::ParseError(
+            "Unsupported remote host.".to_string(),
+        )),
+    }
+}
+
+pub async fn cancel_pipeline_api(
+    info: &HostingRemoteInfo,
+    run_id: u64,
+    user_token: Option<&str>,
+) -> GitResult<()> {
+    let token = resolve_token(info, user_token).await;
+    if token.is_none() {
+        return Err(GitError::ParseError(
+            "Authentication required to cancel workflows or pipelines.".to_string(),
+        ));
+    }
+    match info.provider {
+        HostingProviderKind::Github => {
+            let url = format!(
+                "https://api.github.com/repos/{}/{}/actions/runs/{}/cancel",
+                info.owner, info.repo, run_id
+            );
+            curl_json("POST", &url, &github_headers(token.as_deref()), None).await?;
+            Ok(())
+        }
+        HostingProviderKind::Gitlab => {
+            let encoded = url_encode_path(&info.project_path);
+            let url = format!(
+                "https://{}/api/v4/projects/{}/pipelines/{}/cancel",
+                info.host, encoded, run_id
+            );
+            curl_json("POST", &url, &gitlab_headers(token.as_deref()), None).await?;
+            Ok(())
+        }
+        HostingProviderKind::Unknown => Err(GitError::ParseError(
+            "Unsupported remote host.".to_string(),
+        )),
     }
 }
 

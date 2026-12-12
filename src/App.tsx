@@ -19,6 +19,7 @@ import { DiffViewer, type DiffDisplayMode } from "./components/DiffViewer";
 import { GitConsoleDrawer } from "./components/GitConsoleDrawer";
 import { GitFlowModal } from "./components/GitFlowModal";
 import { InteractiveRebaseModal } from "./components/InteractiveRebaseModal";
+import { PipelinesPane } from "./components/PipelinesPane";
 import { PullRequestsPane } from "./components/PullRequestsPane";
 import { ReflogModal } from "./components/ReflogModal";
 import { Sidebar } from "./components/Sidebar";
@@ -146,7 +147,8 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem(STORAGE_VIEW_MODE);
     return saved === "history" ||
       saved === "smart-unified" ||
-      saved === "pull-requests"
+      saved === "pull-requests" ||
+      saved === "pipelines"
       ? saved
       : "working-copy";
   });
@@ -373,6 +375,9 @@ export const App: React.FC = () => {
       } else if (e.key === "4") {
         e.preventDefault();
         setViewMode("pull-requests");
+      } else if (e.key === "5") {
+        e.preventDefault();
+        setViewMode("pipelines");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -570,6 +575,12 @@ export const App: React.FC = () => {
         label: "Open GitHub / GitLab Pull Requests & Review",
         shortcut: "⌘4",
         run: () => setViewMode("pull-requests"),
+      },
+      {
+        id: "view-pipelines",
+        label: "Open GitHub Actions / GitLab CI Pipelines",
+        shortcut: "⌘5",
+        run: () => setViewMode("pipelines"),
       },
       {
         id: "diff-toggle",
@@ -1601,6 +1612,10 @@ export const App: React.FC = () => {
                 onRefreshRepo={() => refreshRepo(activeRepo.rootPath)}
                 onToast={showToast}
               />
+            )}
+
+            {viewMode === "pipelines" && (
+              <PipelinesPane repo={activeRepo} onToast={showToast} />
             )}
 
             {viewMode === "stash" && inspectedStash && (
