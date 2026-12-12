@@ -713,7 +713,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={onOpenWorktreeLfsModal}
         >
           <span>Worktrees ({repo.worktrees.length})</span>
-          <Plus size={11} />
+          <button
+            type="button"
+            className="btn btn-xs btn-icon"
+            title="Manage Worktrees & LFS"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenWorktreeLfsModal();
+            }}
+          >
+            <Plus size={11} />
+          </button>
         </div>
         {repo.worktrees.length > 1 &&
           repo.worktrees.map((wt) => (

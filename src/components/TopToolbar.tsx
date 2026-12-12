@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Activity,
   Archive,
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -8,15 +7,12 @@ import {
   Code2,
   Command,
   DownloadCloud,
-  FileDiff,
   FolderGit2,
   FolderOpen,
   FolderTree,
   GitBranch,
   GitFork,
-  GitPullRequest,
   History,
-  LayoutGrid,
   Loader2,
   Moon,
   Plus,
@@ -50,11 +46,9 @@ interface TopToolbarProps {
   activeRepoPath: string | null;
   gitEnv: GitEnvironment | null;
   updateInfo: AppUpdateInfo | null;
-  viewMode: WorkspaceViewMode;
   consoleOpen: boolean;
   isBusy: boolean;
   busyLabel?: string | null;
-  onChangeViewMode: (mode: WorkspaceViewMode) => void;
   onSelectRepo: (path: string) => void;
   onCloseRepo: (path: string) => void;
   onOpenRepoDialog: () => void;
@@ -83,11 +77,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   activeRepoPath,
   gitEnv,
   updateInfo,
-  viewMode,
   consoleOpen,
   isBusy,
   busyLabel,
-  onChangeViewMode,
   onSelectRepo,
   onCloseRepo,
   onOpenRepoDialog,
@@ -240,7 +232,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               className="env-pill"
               title={`Git Space v${APP_VERSION} · ${gitEnv.gitPath}`}
             >
-              <Terminal size={11} />
               <span>
                 v{APP_VERSION} · Git {gitEnv.version}
               </span>
@@ -413,70 +404,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           )}
         </div>
 
-        {/* Right: Compact View Switcher + OS Launchers + Utilities */}
+        {/* Right: OS Launchers + Utilities */}
         <div className="toolbar-group">
-          {activeRepo && (
-            <div className="segmented-control">
-              <button
-                type="button"
-                className={`segmented-btn ${
-                  viewMode === "working-copy" ? "active" : ""
-                }`}
-                onClick={() => onChangeViewMode("working-copy")}
-                title={`${t.workingCopy} (⌘1)`}
-              >
-                <FileDiff size={12} />
-                <span>{t.workingCopy}</span>
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${
-                  viewMode === "history" ? "active" : ""
-                }`}
-                onClick={() => onChangeViewMode("history")}
-                title={`${t.logGraph} (⌘2)`}
-              >
-                <History size={12} />
-                <span>Graph</span>
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${
-                  viewMode === "smart-unified" ? "active" : ""
-                }`}
-                onClick={() => onChangeViewMode("smart-unified")}
-                title={`${t.smartAllInOne} (⌘3)`}
-              >
-                <LayoutGrid size={12} />
-                <span>All-in-One</span>
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${
-                  viewMode === "pull-requests" ? "active" : ""
-                }`}
-                onClick={() => onChangeViewMode("pull-requests")}
-                title="Pull / Merge Requests (⌘4)"
-              >
-                <GitPullRequest size={12} />
-                <span>PRs</span>
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${
-                  viewMode === "pipelines" ? "active" : ""
-                }`}
-                onClick={() => onChangeViewMode("pipelines")}
-                title="GitHub Actions / GitLab Pipelines (⌘5)"
-              >
-                <Activity size={12} />
-                <span>CI/CD</span>
-              </button>
-            </div>
-          )}
-
-          <span className="toolbar-divider" />
-
           {/* External OS Tools: sleek icon-only ghost buttons */}
           <button
             type="button"

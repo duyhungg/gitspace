@@ -764,11 +764,9 @@ export const App: React.FC = () => {
         activeRepoPath={activeRepoPath}
         gitEnv={gitEnv}
         updateInfo={updateInfo}
-        viewMode={viewMode}
         consoleOpen={consoleOpen}
         isBusy={isBusy}
         busyLabel={busyLabel}
-        onChangeViewMode={setViewMode}
         onSelectRepo={(path) => {
           setActiveRepoPath(path);
           setSelectedFile(null);
