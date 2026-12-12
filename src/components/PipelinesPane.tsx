@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Ban,
@@ -14,6 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { gitApi } from "../lib/ipc";
+import { SkeletonDetail, SkeletonRows } from "./LoadingSkeleton";
 import type {
   HostingRemoteInfo,
   PipelineJobSummary,
@@ -37,9 +38,9 @@ function formatIsoShort(iso: string): string {
   return iso.slice(0, 10);
 }
 
-function formatDuration(startIso: string, endIso: string): string {
+function formatDuration(startIso: string, endIso: string, nowMs: number): string {
   const s = Date.parse(startIso);
-  const e = endIso ? Date.parse(endIso) : Date.now();
+  const e = endIso ? Date.parse(endIso) : nowMs;
   if (Number.isNaN(s) || Number.isNaN(e) || e < s) return "";
   const sec = Math.floor((e - s) / 1000);
   if (sec < 60) return `${sec}s`;
@@ -55,7 +56,14 @@ function StatusIcon({ status, size = 14 }: { status: string; size?: number }) {
     case "failed":
       return <XCircle size={size} color="var(--red)" style={{ flexShrink: 0 }} />;
     case "running":
-      return <Loader2 size={size} color="var(--amber)" style={{ flexShrink: 0 }} />;
+      return (
+        <Loader2
+          size={size}
+          color="var(--amber)"
+          className="ci-spin"
+          style={{ flexShrink: 0 }}
+        />
+      );
     case "queued":
       return <Clock size={size} color="var(--accent)" style={{ flexShrink: 0 }} />;
     default:
@@ -100,6 +108,10 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
   const [jobs, setJobs] = useState<PipelineJobSummary[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const prevStatusByIdRef = useRef<Record<number, string>>({});
 
   const localBranches = useMemo(
     () => repo.branches.filter((b) => !b.isRemote).map((b) => b.name),
@@ -127,9 +139,13 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
     };
   }, [repo.rootPath]);
 
-  const loadRuns = useCallback(async () => {
+  const loadRuns = useCallback(async (silent = false) => {
     if (!info || info.provider === "unknown") return;
-    setLoadingRuns(true);
+    if (silent) {
+      setIsSyncing(true);
+    } else {
+      setLoadingRuns(true);
+    }
     setErrorMsg(null);
     try {
       const list = await gitApi.listPipelineRuns(
@@ -137,7 +153,24 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
         branchFilter === "ALL" ? null : branchFilter,
         token || null
       );
+
+      // Notify when a previously active run completes
+      const prevMap = prevStatusByIdRef.current;
+      for (const r of list) {
+        const prev = prevMap[r.id];
+        if (
+          (prev === "running" || prev === "queued") &&
+          (r.status === "success" || r.status === "failed" || r.status === "cancelled")
+        ) {
+          onToast(
+            `${r.status === "success" ? "✓" : "✕"} ${r.name} (${r.branch}) finished: ${r.status}`
+          );
+        }
+        prevMap[r.id] = r.status;
+      }
+
       setRuns(list);
+      setLastSyncedAt(Date.now());
       if (list.length > 0 && !list.some((r) => r.id === selectedRunId)) {
         setSelectedRunId(list[0].id);
       } else if (list.length === 0) {
@@ -146,21 +179,22 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
-      setRuns([]);
+      if (!silent) setRuns([]);
     } finally {
       setLoadingRuns(false);
+      setIsSyncing(false);
     }
-  }, [info, repo.rootPath, branchFilter, token, selectedRunId]);
+  }, [info, repo.rootPath, branchFilter, token, selectedRunId, onToast]);
 
   useEffect(() => {
     if (info && info.provider !== "unknown") {
-      void loadRuns();
+      void loadRuns(false);
     }
   }, [info, branchFilter, token]);
 
   const loadJobs = useCallback(
-    async (runId: number) => {
-      setLoadingJobs(true);
+    async (runId: number, silent = false) => {
+      if (!silent) setLoadingJobs(true);
       try {
         const list = await gitApi.getPipelineJobs(
           repo.rootPath,
@@ -170,7 +204,7 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
         setJobs(list);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
-        setJobs([]);
+        if (!silent) setJobs([]);
       } finally {
         setLoadingJobs(false);
       }
@@ -180,26 +214,35 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
 
   useEffect(() => {
     if (selectedRunId != null) {
-      void loadJobs(selectedRunId);
+      void loadJobs(selectedRunId, false);
     }
   }, [selectedRunId, loadJobs]);
 
-  // Auto-refresh every 15s while any run is running or queued
+  // Live 1s elapsed timer while any run is running/queued
   const hasActiveRun = useMemo(
     () => runs.some((r) => r.status === "running" || r.status === "queued"),
     [runs]
   );
 
   useEffect(() => {
-    if (!autoRefresh || !hasActiveRun) return;
+    if (!hasActiveRun) return;
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [hasActiveRun]);
+
+  const isAuthenticated = Boolean(token || info?.hasCliToken);
+
+  // Realtime polling: every 1 minute (60s) when authenticated & Auto is ON
+  useEffect(() => {
+    if (!autoRefresh || !isAuthenticated || !info || info.provider === "unknown") return;
     const timer = window.setInterval(() => {
-      void loadRuns();
-      if (selectedRunId != null) {
-        void loadJobs(selectedRunId);
+      void loadRuns(true);
+      if (selectedRunId != null && hasActiveRun) {
+        void loadJobs(selectedRunId, true);
       }
-    }, 15000);
+    }, 60000);
     return () => window.clearInterval(timer);
-  }, [autoRefresh, hasActiveRun, loadRuns, loadJobs, selectedRunId]);
+  }, [autoRefresh, isAuthenticated, hasActiveRun, info, loadRuns, loadJobs, selectedRunId]);
 
   const filteredRuns = useMemo(() => {
     if (statusFilter === "all") return runs;
@@ -299,7 +342,7 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
           </span>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
             <label
-              title="Auto-refresh every 15s while a run is in progress"
+              title="Auto-refresh every 1 minute"
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -336,13 +379,58 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
             <button
               type="button"
               className="btn btn-xs btn-icon"
-              disabled={loadingRuns}
+              disabled={loadingRuns || isSyncing}
               title="Refresh Pipelines"
-              onClick={() => void loadRuns()}
+              onClick={() => void loadRuns(false)}
             >
-              <RefreshCw size={11} />
+              <RefreshCw size={11} className={loadingRuns || isSyncing ? "ci-spin" : undefined} />
             </button>
           </div>
+        </div>
+
+        <div
+          style={{
+            padding: "4px 8px",
+            borderBottom: "1px solid var(--border)",
+            background: "var(--bg-app)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            fontSize: 11,
+            color: "var(--text-muted)",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {!isAuthenticated ? (
+              <button
+                type="button"
+                className="btn btn-xs"
+                style={{ padding: "1px 6px", fontSize: 10.5 }}
+                onClick={() => setShowTokenModal(true)}
+              >
+                <KeyRound size={10} color="var(--amber)" />
+                <span>Add Token for Live Auto-refresh (5,000/hr)</span>
+              </button>
+            ) : hasActiveRun ? (
+              <>
+                <span className="ci-live-dot" />
+                <span style={{ color: "var(--amber)", fontWeight: 600 }}>
+                  Live · Running (1m)
+                </span>
+              </>
+            ) : (
+              <span>
+                {autoRefresh ? "Idle · Auto-check (1m)" : "Auto-refresh paused"}
+              </span>
+            )}
+          </span>
+          <span>
+            {isSyncing
+              ? "Syncing…"
+              : lastSyncedAt
+              ? `Updated ${new Date(lastSyncedAt).toTimeString().slice(0, 8)}`
+              : ""}
+          </span>
         </div>
 
         <div
@@ -392,8 +480,21 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
         </div>
 
         {errorMsg && (
-          <div className="error-banner" style={{ fontSize: 11.5 }}>
-            <span>{errorMsg}</span>
+          <div className="error-banner" style={{ fontSize: 11.5, gap: 6 }}>
+            <div style={{ flex: 1 }}>
+              <div>{errorMsg}</div>
+              {errorMsg.toLowerCase().includes("rate limit") && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  style={{ marginTop: 5 }}
+                  onClick={() => setShowTokenModal(true)}
+                >
+                  <KeyRound size={10} />
+                  <span>Add GitHub Token Now</span>
+                </button>
+              )}
+            </div>
             <button
               type="button"
               className="btn btn-xs btn-icon"
@@ -406,7 +507,7 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
 
         <div className="file-list" style={{ padding: 4 }}>
           {loadingRuns && runs.length === 0 ? (
-            <div className="empty-state">Loading runs…</div>
+            <SkeletonRows count={7} compact />
           ) : filteredRuns.length === 0 ? (
             <div className="empty-state">
               No {statusFilter === "all" ? "" : `${statusFilter} `}runs found.
@@ -551,7 +652,7 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
 
             <div style={{ flex: 1, overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
               {loadingJobs ? (
-                <div className="empty-state">Loading jobs…</div>
+                <SkeletonDetail cards={3} />
               ) : jobs.length === 0 ? (
                 <div className="empty-state">No jobs reported yet for this run.</div>
               ) : (
@@ -574,8 +675,14 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
                         )}
                       </span>
                       <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        {job.steps.length > 0 && (
+                          <span style={{ fontSize: 10.5, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+                            {job.steps.filter((s) => s.status === "success" || s.status === "failed" || s.status === "cancelled").length}/
+                            {job.steps.length} steps
+                          </span>
+                        )}
                         <span style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                          {formatDuration(job.startedAt, job.completedAt)}
+                          {formatDuration(job.startedAt, job.completedAt, nowMs)}
                         </span>
                         {job.htmlUrl && (
                           <button
@@ -589,6 +696,30 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
                         )}
                       </div>
                     </div>
+
+                    {job.steps.length > 0 && (job.status === "running" || job.status === "queued") && (
+                      <div
+                        style={{
+                          height: 3,
+                          background: "var(--border-subtle)",
+                          width: "100%",
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div
+                          style={{
+                            height: "100%",
+                            width: `${Math.round(
+                              (job.steps.filter((s) => s.status === "success" || s.status === "failed" || s.status === "cancelled").length /
+                                job.steps.length) *
+                                100
+                            )}%`,
+                            background: "var(--amber)",
+                            transition: "width 0.3s ease",
+                          }}
+                        />
+                      </div>
+                    )}
 
                     {job.steps.length > 0 && (
                       <div style={{ padding: "4px 10px 6px" }}>

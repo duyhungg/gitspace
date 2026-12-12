@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, GitMerge, Play, Settings2, Workflow, X } from "lucide-react";
 import { gitApi } from "../lib/ipc";
+import { SkeletonRows } from "./LoadingSkeleton";
 import type { GitFlowConfig, GitFlowKind, RepositorySummary } from "../types/git";
 
 const DEFAULT_CONFIG: GitFlowConfig = {
@@ -146,7 +147,7 @@ export const GitFlowModal: React.FC<{
 
         <div className="modal-body">
           {loading ? (
-            <div className="empty-state">Checking Git Flow configuration…</div>
+            <SkeletonRows count={4} compact />
           ) : tab === "config" || !config.initialized ? (
             <>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>

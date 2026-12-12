@@ -23,6 +23,7 @@ import type {
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { DiffViewer, type DiffDisplayMode } from "./DiffViewer";
 import { FileTreeList } from "./FileTreeList";
+import { SkeletonDetail } from "./LoadingSkeleton";
 
 const ROW_HEIGHT = 30;
 const LANE_WIDTH = 17;
@@ -150,6 +151,7 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
     commits[0]?.oid ?? null
   );
   const [details, setDetails] = useState<CommitDetails | null>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
   const [selectedCommitFile, setSelectedCommitFile] = useState<string | null>(
     null
   );
@@ -198,6 +200,7 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
       return;
     }
     let cancelled = false;
+    setLoadingDetails(true);
     void (async () => {
       try {
         const d = await gitApi.getCommitDetails(repoPath, selectedOid);
@@ -206,6 +209,8 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
         setSelectedCommitFile(d.files[0]?.path ?? null);
       } catch {
         if (!cancelled) setDetails(null);
+      } finally {
+        if (!cancelled) setLoadingDetails(false);
       }
     })();
     return () => {
@@ -735,7 +740,9 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
       />
 
       <div style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-      {details ? (
+      {loadingDetails && !details ? (
+        <SkeletonDetail cards={3} />
+      ) : details ? (
         <div className="commit-inspector-grid">
           <div className="commit-inspector-meta">
             <div className="pane-header" style={{ flexWrap: "wrap", gap: 4 }}>

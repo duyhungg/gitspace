@@ -16,6 +16,7 @@ import {
   GitPullRequest,
   History,
   LayoutGrid,
+  Loader2,
   Moon,
   Plus,
   RefreshCw,
@@ -50,6 +51,7 @@ interface TopToolbarProps {
   viewMode: WorkspaceViewMode;
   consoleOpen: boolean;
   isBusy: boolean;
+  busyLabel?: string | null;
   onChangeViewMode: (mode: WorkspaceViewMode) => void;
   onSelectRepo: (path: string) => void;
   onCloseRepo: (path: string) => void;
@@ -82,6 +84,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   viewMode,
   consoleOpen,
   isBusy,
+  busyLabel,
   onChangeViewMode,
   onSelectRepo,
   onCloseRepo,
@@ -233,8 +236,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onRefresh}
             title="Refresh Repository Status (⌘R / Ctrl+R)"
           >
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={isBusy ? "ci-spin" : undefined} />
           </button>
+
+          {isBusy && (
+            <span className="busy-pill">
+              <Loader2 size={11} className="ci-spin" />
+              <span>{busyLabel || "Working…"}</span>
+            </span>
+          )}
 
           <button
             type="button"

@@ -185,6 +185,7 @@ export const App: React.FC = () => {
   const [commandLog, setCommandLog] = useState<CommandLogEntry[]>([]);
 
   const [isBusy, setIsBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toastBanner, setToastBanner] = useState<string | null>(null);
 
@@ -430,9 +431,13 @@ export const App: React.FC = () => {
     })();
   }, [activeRepo, selectedFile]);
 
-  const runAction = async (task: () => Promise<void>) => {
+  const runAction = async (
+    task: () => Promise<void>,
+    label: string = "Working…"
+  ) => {
     try {
       setIsBusy(true);
+      setBusyLabel(label);
       setErrorBanner(null);
       await task();
       if (consoleOpen) {
@@ -445,6 +450,7 @@ export const App: React.FC = () => {
       }
     } finally {
       setIsBusy(false);
+      setBusyLabel(null);
     }
   };
 
@@ -714,6 +720,7 @@ export const App: React.FC = () => {
         viewMode={viewMode}
         consoleOpen={consoleOpen}
         isBusy={isBusy}
+        busyLabel={busyLabel}
         onChangeViewMode={setViewMode}
         onSelectRepo={(path) => {
           setActiveRepoPath(path);
@@ -722,14 +729,23 @@ export const App: React.FC = () => {
         onCloseRepo={(path) => void handleCloseRepo(path)}
         onOpenRepoDialog={() => void handleOpenRepoDialog()}
         onOpenCloneModal={() => setActiveModal({ kind: "clone-init" })}
-        onRefresh={() => activeRepo && void refreshRepo(activeRepo.rootPath)}
+        onRefresh={() =>
+          activeRepo &&
+          void runAction(
+            () => refreshRepo(activeRepo.rootPath),
+            "Refreshing repository…"
+          )
+        }
         onFetch={() => {
           if (!activeRepo) return;
-          void runAction(async () => {
-            await gitApi.fetchRemote(activeRepo.rootPath, null, true);
-            await refreshRepo(activeRepo.rootPath);
-            showToast("Fetched latest refs from all remotes.");
-          });
+          void runAction(
+            async () => {
+              await gitApi.fetchRemote(activeRepo.rootPath, null, true);
+              await refreshRepo(activeRepo.rootPath);
+              showToast("Fetched latest refs from all remotes.");
+            },
+            "Fetching remotes…"
+          );
         }}
         onOpenPullModal={() => setActiveModal({ kind: "pull" })}
         onOpenPushModal={() => setActiveModal({ kind: "push" })}
@@ -766,6 +782,10 @@ export const App: React.FC = () => {
           });
         }}
       />
+
+      <div className="global-progress-track">
+        {isBusy && <div className="global-progress-bar" />}
+      </div>
 
       {activeRepo && activeRepo.status.operationState !== "normal" && (
         <div className="op-banner">
@@ -976,15 +996,18 @@ export const App: React.FC = () => {
               isBusy={isBusy}
               onChangeViewMode={setViewMode}
               onCheckoutBranch={(name, isRemote) =>
-                void runAction(async () => {
-                  await gitApi.checkoutRef(
-                    activeRepo.rootPath,
-                    name,
-                    isRemote
-                  );
-                  await refreshRepo(activeRepo.rootPath);
-                  showToast(`Switched to ${name}`);
-                })
+                void runAction(
+                  async () => {
+                    await gitApi.checkoutRef(
+                      activeRepo.rootPath,
+                      name,
+                      isRemote
+                    );
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Switched to ${name}`);
+                  },
+                  `Switching to ${name}…`
+                )
               }
               onMergeBranch={(sourceBranch) => {
                 if (
@@ -994,15 +1017,18 @@ export const App: React.FC = () => {
                 ) {
                   return;
                 }
-                void runAction(async () => {
-                  await gitApi.mergeBranch(
-                    activeRepo.rootPath,
-                    sourceBranch,
-                    false
-                  );
-                  await refreshRepo(activeRepo.rootPath);
-                  showToast(`Merged ${sourceBranch}`);
-                });
+                void runAction(
+                  async () => {
+                    await gitApi.mergeBranch(
+                      activeRepo.rootPath,
+                      sourceBranch,
+                      false
+                    );
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Merged ${sourceBranch}`);
+                  },
+                  `Merging ${sourceBranch}…`
+                );
               }}
               onRebaseOnto={(upstream) => {
                 if (
@@ -1012,11 +1038,14 @@ export const App: React.FC = () => {
                 ) {
                   return;
                 }
-                void runAction(async () => {
-                  await gitApi.rebaseOnto(activeRepo.rootPath, upstream);
-                  await refreshRepo(activeRepo.rootPath);
-                  showToast(`Rebased onto ${upstream}`);
-                });
+                void runAction(
+                  async () => {
+                    await gitApi.rebaseOnto(activeRepo.rootPath, upstream);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Rebased onto ${upstream}`);
+                  },
+                  `Rebasing onto ${upstream}…`
+                );
               }}
               onRenameBranch={(oldName) => {
                 const newName = window.prompt(

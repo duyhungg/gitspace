@@ -169,22 +169,28 @@ pub fn parse_hosting_remote_url(remote_url: &str) -> HostingRemoteInfo {
 
 /// Try reading an already-authenticated token from `gh auth token` (macOS/Windows/Linux).
 pub async fn detect_gh_cli_token() -> Option<String> {
-    let mut cmd = Command::new("gh");
-    cmd.args(["auth", "token"]);
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x08000000);
-    }
-    let out = cmd.output().await.ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if tok.is_empty() {
-        None
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
     } else {
-        Some(tok)
+        &["gh"]
+    };
+    for bin in candidates {
+        let mut cmd = Command::new(bin);
+        cmd.args(["auth", "token"]);
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+        if let Ok(out) = cmd.output().await {
+            if out.status.success() {
+                let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !tok.is_empty() {
+                    return Some(tok);
+                }
+            }
+        }
     }
+    None
 }
 
 fn url_encode_path(s: &str) -> String {
