@@ -408,9 +408,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className="sidebar" style={{ width: "100%", borderRight: "none" }}>
-      <div>
-        <div className="sidebar-section-header">
-          <span>Workspace</span>
+      <div className="sidebar-section">
+        <div
+          className="sidebar-section-header"
+          style={{ cursor: "default", height: 22 }}
+        >
+          <span className="sidebar-section-title" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+            Workspace
+          </span>
         </div>
         <button
           type="button"
@@ -488,95 +493,103 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
+      <div className="sidebar-divider" />
+
       {/* LOCAL BRANCHES */}
-      <div>
+      <div className="sidebar-section">
         <div
           className="sidebar-section-header"
           onClick={() => toggleSection("branches")}
         >
-          <span
-            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-          >
-            {collapsedSections.branches ? (
-              <ChevronRight size={11} />
-            ) : (
-              <ChevronDown size={11} />
-            )}
-            Branches ({localBranches.length})
+          <span className="sidebar-section-title">
+            <GitBranch size={14} strokeWidth={1.75} className="sidebar-section-icon" />
+            <span>Branches</span>
+            <span className="sidebar-section-count">{localBranches.length}</span>
           </span>
-          <button
-            type="button"
-            className="btn btn-xs btn-icon"
-            title="New Branch"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenBranchModal();
-            }}
-          >
-            <Plus size={11} />
-          </button>
+          <span className="sidebar-section-right">
+            <button
+              type="button"
+              className="sidebar-section-add"
+              title="New Branch"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenBranchModal();
+              }}
+            >
+              <Plus size={12} />
+            </button>
+            {collapsedSections.branches ? (
+              <ChevronRight size={12} style={{ opacity: 0.55 }} />
+            ) : (
+              <ChevronDown size={12} style={{ opacity: 0.55 }} />
+            )}
+          </span>
         </div>
         {!collapsedSections.branches && renderBranchTree(localTree, 0, false)}
       </div>
 
       {/* REMOTES */}
-      <div>
+      <div className="sidebar-section">
         <div
           className="sidebar-section-header"
           onClick={() => toggleSection("remotes")}
         >
-          <span
-            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-          >
-            {collapsedSections.remotes ? (
-              <ChevronRight size={11} />
-            ) : (
-              <ChevronDown size={11} />
-            )}
-            Remotes ({repo.remotes.length})
+          <span className="sidebar-section-title">
+            <Cloud size={14} strokeWidth={1.75} className="sidebar-section-icon" />
+            <span>Remotes</span>
+            <span className="sidebar-section-count">{repo.remotes.length}</span>
           </span>
-          <button
-            type="button"
-            className="btn btn-xs btn-icon"
-            title="Manage Remotes"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenSettingsModal();
-            }}
-          >
-            <Plus size={11} />
-          </button>
+          <span className="sidebar-section-right">
+            <button
+              type="button"
+              className="sidebar-section-add"
+              title="Manage Remotes"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSettingsModal();
+              }}
+            >
+              <Plus size={12} />
+            </button>
+            {collapsedSections.remotes ? (
+              <ChevronRight size={12} style={{ opacity: 0.55 }} />
+            ) : (
+              <ChevronDown size={12} style={{ opacity: 0.55 }} />
+            )}
+          </span>
         </div>
         {!collapsedSections.remotes && renderBranchTree(remoteTree, 0, true)}
       </div>
 
       {/* TAGS */}
-      <div>
+      <div className="sidebar-section">
         <div
           className="sidebar-section-header"
           onClick={() => toggleSection("tags")}
         >
-          <span
-            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-          >
-            {collapsedSections.tags ? (
-              <ChevronRight size={11} />
-            ) : (
-              <ChevronDown size={11} />
-            )}
-            Tags ({repo.tags.length})
+          <span className="sidebar-section-title">
+            <Tag size={14} strokeWidth={1.75} className="sidebar-section-icon" />
+            <span>Tags</span>
+            <span className="sidebar-section-count">{repo.tags.length}</span>
           </span>
-          <button
-            type="button"
-            className="btn btn-xs btn-icon"
-            title="New Tag"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenTagModal();
-            }}
-          >
-            <Plus size={11} />
-          </button>
+          <span className="sidebar-section-right">
+            <button
+              type="button"
+              className="sidebar-section-add"
+              title="New Tag"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenTagModal();
+              }}
+            >
+              <Plus size={12} />
+            </button>
+            {collapsedSections.tags ? (
+              <ChevronRight size={12} style={{ opacity: 0.55 }} />
+            ) : (
+              <ChevronDown size={12} style={{ opacity: 0.55 }} />
+            )}
+          </span>
         </div>
         {!collapsedSections.tags &&
           repo.tags.map((tag) => (
@@ -622,32 +635,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* STASHES */}
-      <div>
+      <div className="sidebar-section">
         <div
           className="sidebar-section-header"
           onClick={() => toggleSection("stashes")}
         >
-          <span
-            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-          >
-            {collapsedSections.stashes ? (
-              <ChevronRight size={11} />
-            ) : (
-              <ChevronDown size={11} />
-            )}
-            Stashes ({repo.stashes.length})
+          <span className="sidebar-section-title">
+            <Archive size={14} strokeWidth={1.75} className="sidebar-section-icon" />
+            <span>Stashes</span>
+            <span className="sidebar-section-count">{repo.stashes.length}</span>
           </span>
-          <button
-            type="button"
-            className="btn btn-xs btn-icon"
-            title="Stash Working Changes"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenStashModal();
-            }}
-          >
-            <Plus size={11} />
-          </button>
+          <span className="sidebar-section-right">
+            <button
+              type="button"
+              className="sidebar-section-add"
+              title="Stash Working Changes"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenStashModal();
+              }}
+            >
+              <Plus size={12} />
+            </button>
+            {collapsedSections.stashes ? (
+              <ChevronRight size={12} style={{ opacity: 0.55 }} />
+            ) : (
+              <ChevronDown size={12} style={{ opacity: 0.55 }} />
+            )}
+          </span>
         </div>
         {!collapsedSections.stashes &&
           repo.stashes.map((stash) => (
@@ -707,23 +722,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* WORKTREES */}
-      <div>
+      <div className="sidebar-section">
         <div
           className="sidebar-section-header"
           onClick={onOpenWorktreeLfsModal}
         >
-          <span>Worktrees ({repo.worktrees.length})</span>
-          <button
-            type="button"
-            className="btn btn-xs btn-icon"
-            title="Manage Worktrees & LFS"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenWorktreeLfsModal();
-            }}
-          >
-            <Plus size={11} />
-          </button>
+          <span className="sidebar-section-title">
+            <FolderTree size={14} strokeWidth={1.75} className="sidebar-section-icon" />
+            <span>Worktrees</span>
+            <span className="sidebar-section-count">{repo.worktrees.length}</span>
+          </span>
+          <span className="sidebar-section-right">
+            <button
+              type="button"
+              className="sidebar-section-add"
+              title="Manage Worktrees & LFS"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenWorktreeLfsModal();
+              }}
+            >
+              <Plus size={12} />
+            </button>
+          </span>
         </div>
         {repo.worktrees.length > 1 &&
           repo.worktrees.map((wt) => (
@@ -743,16 +764,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* SUBMODULES */}
       {repo.submodules.length > 0 && (
-        <div>
+        <div className="sidebar-section">
           <div className="sidebar-section-header">
-            <span>Submodules ({repo.submodules.length})</span>
-            <button
-              type="button"
-              className="btn btn-xs btn-icon"
-              onClick={onUpdateSubmodules}
-            >
-              <RefreshCw size={10} />
-            </button>
+            <span className="sidebar-section-title">
+              <Layers size={14} strokeWidth={1.75} className="sidebar-section-icon" />
+              <span>Submodules</span>
+              <span className="sidebar-section-count">{repo.submodules.length}</span>
+            </span>
+            <span className="sidebar-section-right">
+              <button
+                type="button"
+                className="sidebar-section-add"
+                title="Update Submodules"
+                onClick={onUpdateSubmodules}
+              >
+                <RefreshCw size={11} />
+              </button>
+            </span>
           </div>
           {repo.submodules.map((sub) => (
             <div key={sub.path} className="sidebar-item" title={sub.status}>
