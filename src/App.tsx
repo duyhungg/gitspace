@@ -24,6 +24,11 @@ import { PullRequestsPane } from "./components/PullRequestsPane";
 import { ReflogModal } from "./components/ReflogModal";
 import { Sidebar } from "./components/Sidebar";
 import { StashInspectorPane } from "./components/StashInspectorPane";
+import {
+  ToastStack,
+  type ToastAction,
+  type ToastItem,
+} from "./components/ToastStack";
 import { TopToolbar, type WorkspaceViewMode } from "./components/TopToolbar";
 import {
   WorkingCopyPane,
@@ -186,8 +191,8 @@ export const App: React.FC = () => {
 
   const [isBusy, setIsBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [toastBanner, setToastBanner] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(1);
 
   const activeRepo =
     repositories.find((r) => r.rootPath === activeRepoPath) ?? null;
@@ -199,12 +204,54 @@ export const App: React.FC = () => {
     (activeRepoPath ? graphLimitByRepo[activeRepoPath] : undefined) ??
     GRAPH_PAGE_SIZE;
 
-  const showToast = useCallback((msg: string) => {
-    setToastBanner(msg);
-    window.setTimeout(() => {
-      setToastBanner((curr) => (curr === msg ? null : curr));
-    }, 2800);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const pushToast = useCallback(
+    (
+      kind: ToastItem["kind"],
+      message: string,
+      actions?: ToastAction[]
+    ) => {
+      const id = toastIdRef.current++;
+      setToasts((prev) => [...prev.slice(-3), { id, kind, message, actions }]);
+    },
+    []
+  );
+
+  const showToast = useCallback(
+    (msg: string, actions?: ToastAction[]) => {
+      pushToast("success", msg, actions);
+    },
+    [pushToast]
+  );
+
+  const setErrorBanner = useCallback(
+    (msg: string | null) => {
+      if (!msg) return;
+      const actions: ToastAction[] = [];
+      if (activeRepoPath && msg.includes("index.lock")) {
+        const repoPathForLock = activeRepoPath;
+        actions.push({
+          label: "Remove Stale index.lock",
+          variant: "danger",
+          onClick: () => {
+            void gitApi.clearIndexLock(repoPathForLock).then((removed) => {
+              pushToast(
+                "success",
+                removed
+                  ? "Removed stale .git/index.lock."
+                  : "No .git/index.lock file found."
+              );
+            });
+          },
+        });
+      }
+      pushToast("error", msg, actions);
+    },
+    [activeRepoPath, pushToast]
+  );
 
   const refreshCommandLog = useCallback(async () => {
     try {
@@ -838,54 +885,6 @@ export const App: React.FC = () => {
               Abort
             </button>
           </div>
-        </div>
-      )}
-
-      {errorBanner && (
-        <div className="error-banner">
-          <span style={{ userSelect: "text" }}>{errorBanner}</span>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            {activeRepo && errorBanner.includes("index.lock") && (
-              <button
-                type="button"
-                className="btn btn-xs btn-danger"
-                onClick={() =>
-                  void runAction(async () => {
-                    const removed = await gitApi.clearIndexLock(activeRepo.rootPath);
-                    setErrorBanner(null);
-                    await refreshRepo(activeRepo.rootPath);
-                    showToast(
-                      removed
-                        ? "Removed stale .git/index.lock."
-                        : "No .git/index.lock file found."
-                    );
-                  })
-                }
-              >
-                Remove Stale index.lock
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-xs"
-              onClick={() => setErrorBanner(null)}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {toastBanner && (
-        <div className="toast-banner">
-          <span>{toastBanner}</span>
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={() => setToastBanner(null)}
-          >
-            OK
-          </button>
         </div>
       )}
 
@@ -1844,19 +1843,37 @@ export const App: React.FC = () => {
           isBusy={isBusy}
           onClose={() => setActiveModal(null)}
           onPush={(remote, branch, setUpstream, forceWithLease, pushTags) =>
-            void runAction(async () => {
-              await gitApi.pushRemote(
-                activeRepo.rootPath,
-                remote,
-                branch,
-                setUpstream,
-                forceWithLease,
-                pushTags
-              );
-              await refreshRepo(activeRepo.rootPath);
-              setActiveModal(null);
-              showToast("Pushed commits to remote.");
-            })
+            void runAction(
+              async () => {
+                await gitApi.pushRemote(
+                  activeRepo.rootPath,
+                  remote,
+                  branch,
+                  setUpstream,
+                  forceWithLease,
+                  pushTags
+                );
+                await refreshRepo(activeRepo.rootPath);
+                setActiveModal(null);
+                showToast(
+                  pushTags
+                    ? "Pushed commits & tags to remote."
+                    : "Pushed commits to remote.",
+                  [
+                    {
+                      label: "View CI/CD",
+                      variant: "primary",
+                      onClick: () => setViewMode("pipelines"),
+                    },
+                    {
+                      label: "Open PRs",
+                      onClick: () => setViewMode("pull-requests"),
+                    },
+                  ]
+                );
+              },
+              "Pushing to remote…"
+            )
           }
         />
       )}
@@ -2056,6 +2073,15 @@ export const App: React.FC = () => {
           onClose={() => setActiveModal(null)}
         />
       )}
+
+      <ToastStack
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onOpenConsole={() => {
+          setConsoleOpen(true);
+          void refreshCommandLog();
+        }}
+      />
     </div>
   );
 };
