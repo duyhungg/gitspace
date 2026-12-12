@@ -1,7 +1,9 @@
 pub mod diff;
 pub mod env;
 pub mod error;
+pub mod inspect;
 pub mod log;
+pub mod ops;
 pub mod queue;
 pub mod runner;
 pub mod status;
@@ -15,10 +17,20 @@ use crate::diff::{
 };
 use crate::env::GitEnvironment;
 use crate::error::{GitError, GitResult};
+use crate::inspect::{
+    parse_commit_header_and_files, parse_conflict_markers, parse_line_porcelain_blame, BlameLine,
+    CommitDetails, ConflictFileDetails, ConflictResolution, COMMIT_DETAIL_HEADER_FORMAT,
+};
 use crate::log::{parse_log_and_layout_graph, CommitGraphRow, GIT_LOG_FORMAT};
+use crate::ops::{
+    parse_remotes_verbose, parse_worktree_porcelain, GitIdentity, GraphQueryOptions, RemoteItem,
+    ResetMode, SubmoduleItem, TagItem, WorktreeItem,
+};
 use crate::queue::RepoQueueRegistry;
-use crate::runner::{CommandOptions, GitRunner};
-use crate::status::{parse_porcelain_v2_z, RepoStatusSnapshot};
+use crate::runner::{CommandLogEntry, CommandOptions, GitRunner};
+use crate::status::{
+    detect_operation_state, parse_porcelain_v2_z, RepoOperationState, RepoStatusSnapshot,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +48,7 @@ pub struct StashItem {
     pub index: usize,
     pub reference: String,
     pub message: String,
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +58,11 @@ pub struct RepositorySummary {
     pub name: String,
     pub status: RepoStatusSnapshot,
     pub branches: Vec<BranchItem>,
+    pub tags: Vec<TagItem>,
+    pub remotes: Vec<RemoteItem>,
     pub stashes: Vec<StashItem>,
+    pub submodules: Vec<SubmoduleItem>,
+    pub worktrees: Vec<WorktreeItem>,
 }
 
 /// Thread-safe facade coordinating System Git CLI execution and per-repo command locking.
@@ -67,6 +84,18 @@ impl GitEngine {
         self.runner.environment()
     }
 
+    pub fn command_history(&self) -> Vec<CommandLogEntry> {
+        self.runner.command_history()
+    }
+
+    pub fn clear_command_history(&self) {
+        self.runner.clear_command_history();
+    }
+
+    // =========================================================================
+    // Workspace: Open, Init, Clone & Identity
+    // =========================================================================
+
     pub async fn open_repository(&self, path: &Path) -> GitResult<RepositorySummary> {
         let root = self.runner.resolve_repo_root(path).await?;
         let name = root
@@ -74,10 +103,14 @@ impl GitEngine {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
 
-        let (status, branches, stashes) = tokio::try_join!(
+        let (status, branches, tags, remotes, stashes, submodules, worktrees) = tokio::try_join!(
             self.status(&root),
             self.list_branches(&root),
+            self.list_tags(&root),
+            self.list_remotes(&root),
             self.list_stashes(&root),
+            self.list_submodules(&root),
+            self.list_worktrees(&root),
         )?;
 
         Ok(RepositorySummary {
@@ -85,14 +118,137 @@ impl GitEngine {
             name,
             status,
             branches,
+            tags,
+            remotes,
             stashes,
+            submodules,
+            worktrees,
         })
     }
 
-    pub async fn status(&self, repo_root: &Path) -> GitResult<RepoStatusSnapshot> {
-        let out = self
+    pub async fn init_repository(
+        &self,
+        path: &Path,
+        default_branch: &str,
+    ) -> GitResult<RepositorySummary> {
+        if !path.exists() {
+            tokio::fs::create_dir_all(path).await?;
+        }
+        let branch = if default_branch.trim().is_empty() {
+            "main"
+        } else {
+            default_branch.trim()
+        };
+        self.runner
+            .exec(
+                Some(path),
+                ["init", "-b", branch],
+                CommandOptions::default(),
+            )
+            .await?;
+        self.open_repository(path).await
+    }
+
+    pub async fn clone_repository(
+        &self,
+        url: &str,
+        destination_path: &Path,
+    ) -> GitResult<RepositorySummary> {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty() {
+            return Err(GitError::ParseError(
+                "Repository clone URL cannot be empty".to_string(),
+            ));
+        }
+        if let Some(parent) = destination_path.parent() {
+            if !parent.exists() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+        }
+        let dest_str = destination_path.display().to_string();
+        self.runner
+            .exec(
+                None,
+                ["clone", "--recurse-submodules", trimmed_url, &dest_str],
+                CommandOptions::network(),
+            )
+            .await?;
+        self.open_repository(destination_path).await
+    }
+
+    pub async fn get_identity(&self, repo_root: &Path) -> GitResult<GitIdentity> {
+        let name_out = self
             .runner
             .exec(
+                Some(repo_root),
+                ["config", "--get", "user.name"],
+                CommandOptions {
+                    read_only: true,
+                    allowed_exit_codes: vec![0, 1],
+                    ..CommandOptions::default()
+                },
+            )
+            .await?;
+        let email_out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["config", "--get", "user.email"],
+                CommandOptions {
+                    read_only: true,
+                    allowed_exit_codes: vec![0, 1],
+                    ..CommandOptions::default()
+                },
+            )
+            .await?;
+
+        Ok(GitIdentity {
+            user_name: name_out.stdout_lossy().trim().to_string(),
+            user_email: email_out.stdout_lossy().trim().to_string(),
+        })
+    }
+
+    pub async fn set_identity(
+        &self,
+        repo_root: &Path,
+        user_name: &str,
+        user_email: &str,
+        global: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let name = user_name.trim().to_string();
+        let email = user_email.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let scope = if global { "--global" } else { "--local" };
+                runner
+                    .exec(
+                        Some(&root),
+                        ["config", scope, "user.name", &name],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                runner
+                    .exec(
+                        Some(&root),
+                        ["config", scope, "user.email", &email],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    // =========================================================================
+    // Status & Repository Metadata Queries
+    // =========================================================================
+
+    pub async fn status(&self, repo_root: &Path) -> GitResult<RepoStatusSnapshot> {
+        let (out, git_dir) = tokio::try_join!(
+            self.runner.exec(
                 Some(repo_root),
                 [
                     "status",
@@ -102,10 +258,13 @@ impl GitEngine {
                     "-z",
                 ],
                 CommandOptions::read_only(),
-            )
-            .await?;
+            ),
+            self.runner.resolve_git_dir(repo_root),
+        )?;
 
-        parse_porcelain_v2_z(&repo_root.display().to_string(), &out.stdout)
+        let mut snapshot = parse_porcelain_v2_z(&repo_root.display().to_string(), &out.stdout)?;
+        snapshot.operation_state = detect_operation_state(&git_dir);
+        Ok(snapshot)
     }
 
     pub async fn list_branches(&self, repo_root: &Path) -> GitResult<Vec<BranchItem>> {
@@ -151,12 +310,60 @@ impl GitEngine {
         Ok(branches)
     }
 
+    pub async fn list_tags(&self, repo_root: &Path) -> GitResult<Vec<TagItem>> {
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                [
+                    "for-each-ref",
+                    "--sort=-creatordate",
+                    "--format=%(refname:short)%00%(objectname:short)%00%(creatordate:unix)%00%(contents:subject)",
+                    "refs/tags",
+                ],
+                CommandOptions::read_only(),
+            )
+            .await?;
+
+        let text = out.stdout_lossy();
+        let mut tags = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\0').collect();
+            if cols.len() < 4 {
+                continue;
+            }
+            let msg = cols[3].trim();
+            tags.push(TagItem {
+                name: cols[0].to_string(),
+                short_oid: cols[1].to_string(),
+                timestamp: cols[2].parse::<i64>().ok(),
+                message: (!msg.is_empty()).then(|| msg.to_string()),
+            });
+        }
+        Ok(tags)
+    }
+
+    pub async fn list_remotes(&self, repo_root: &Path) -> GitResult<Vec<RemoteItem>> {
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["remote", "-v"],
+                CommandOptions::read_only(),
+            )
+            .await?;
+        Ok(parse_remotes_verbose(&out.stdout_lossy()))
+    }
+
     pub async fn list_stashes(&self, repo_root: &Path) -> GitResult<Vec<StashItem>> {
         let out = self
             .runner
             .exec(
                 Some(repo_root),
-                ["stash", "list", "--format=%gd%x1f%gs"],
+                ["stash", "list", "--format=%gd%x1f%ct%x1f%gs"],
                 CommandOptions::read_only(),
             )
             .await?;
@@ -164,48 +371,128 @@ impl GitEngine {
         let text = out.stdout_lossy();
         let mut items = Vec::new();
         for (idx, line) in text.lines().enumerate() {
-            if let Some((reference, message)) = line.split_once('\x1f') {
+            let parts: Vec<&str> = line.splitn(3, '\x1f').collect();
+            if parts.len() == 3 {
                 items.push(StashItem {
                     index: idx,
-                    reference: reference.to_string(),
-                    message: message.to_string(),
+                    reference: parts[0].to_string(),
+                    timestamp: parts[1].parse::<i64>().unwrap_or(0),
+                    message: parts[2].to_string(),
                 });
             }
         }
         Ok(items)
     }
 
-    pub async fn commit_graph(
-        &self,
-        repo_root: &Path,
-        limit: usize,
-        skip: usize,
-    ) -> GitResult<Vec<CommitGraphRow>> {
-        let max_count_arg = format!("--max-count={}", limit.clamp(1, 2000));
-        let skip_arg = format!("--skip={}", skip);
-        let format_arg = format!("--pretty=format:{}", GIT_LOG_FORMAT);
-
-        let result = self
+    pub async fn list_submodules(&self, repo_root: &Path) -> GitResult<Vec<SubmoduleItem>> {
+        if !repo_root.join(".gitmodules").exists() {
+            return Ok(Vec::new());
+        }
+        let res = self
             .runner
             .exec(
                 Some(repo_root),
-                [
-                    "log",
-                    "--all",
-                    "--topo-order",
-                    "--decorate=short",
-                    "-z",
-                    &max_count_arg,
-                    &skip_arg,
-                    &format_arg,
-                ],
+                ["submodule", "status"],
                 CommandOptions::read_only(),
             )
             .await;
 
+        let Ok(out) = res else {
+            return Ok(Vec::new());
+        };
+
+        let mut items = Vec::new();
+        for line in out.stdout_lossy().lines() {
+            if line.len() < 3 {
+                continue;
+            }
+            let status_char = line.chars().next().unwrap_or(' ');
+            let rest = line[1..].trim();
+            let mut tokens = rest.split_whitespace();
+            let Some(oid) = tokens.next() else { continue };
+            let Some(path) = tokens.next() else { continue };
+            let status = match status_char {
+                '-' => "uninitialized",
+                '+' => "modified",
+                'U' => "conflicted",
+                _ => "clean",
+            };
+            items.push(SubmoduleItem {
+                path: path.to_string(),
+                short_oid: oid.chars().take(7).collect(),
+                status: status.to_string(),
+            });
+        }
+        Ok(items)
+    }
+
+    pub async fn list_worktrees(&self, repo_root: &Path) -> GitResult<Vec<WorktreeItem>> {
+        let res = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["worktree", "list", "--porcelain"],
+                CommandOptions::read_only(),
+            )
+            .await;
+
+        match res {
+            Ok(out) => Ok(parse_worktree_porcelain(&out.stdout_lossy())),
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
+    // =========================================================================
+    // Commit Graph, Commit Inspector, Diffs & Blame
+    // =========================================================================
+
+    pub async fn commit_graph(
+        &self,
+        repo_root: &Path,
+        query: GraphQueryOptions,
+    ) -> GitResult<Vec<CommitGraphRow>> {
+        let limit = query.limit.unwrap_or(300).clamp(1, 2500);
+        let skip = query.skip.unwrap_or(0);
+
+        let mut args: Vec<String> = vec![
+            "log".to_string(),
+            "--topo-order".to_string(),
+            "--decorate=short".to_string(),
+            "-z".to_string(),
+            format!("--max-count={}", limit),
+            format!("--skip={}", skip),
+            format!("--pretty=format:{}", GIT_LOG_FORMAT),
+        ];
+
+        if let Some(branch) = query.branch.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "ALL") {
+            args.push(branch.to_string());
+        } else {
+            args.push("--all".to_string());
+        }
+
+        if let Some(search) = query.search.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            args.push("-i".to_string());
+            args.push(format!("--grep={}", search));
+        }
+
+        if let Some(author) = query.author.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            args.push("-i".to_string());
+            args.push(format!("--author={}", author));
+        }
+
+        if let Some(file_p) = query.file_path.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            args.push("--follow".to_string());
+            args.push("--".to_string());
+            args.push(file_p.to_string());
+        }
+
+        let result = self
+            .runner
+            .exec(Some(repo_root), args, CommandOptions::read_only())
+            .await;
+
         match result {
             Ok(out) => Ok(parse_log_and_layout_graph(&out.stdout)),
-            // Unborn repository with zero commits yet
             Err(GitError::CommandFailed { stderr, .. })
                 if stderr.contains("does not have any commits yet") =>
             {
@@ -213,6 +500,65 @@ impl GitEngine {
             }
             Err(err) => Err(err),
         }
+    }
+
+    pub async fn commit_details(&self, repo_root: &Path, oid: &str) -> GitResult<CommitDetails> {
+        let format_arg = format!("--format={}", COMMIT_DETAIL_HEADER_FORMAT);
+        let (header_out, files_out) = tokio::try_join!(
+            self.runner.exec(
+                Some(repo_root),
+                ["show", "--no-patch", &format_arg, oid],
+                CommandOptions::read_only(),
+            ),
+            self.runner.exec(
+                Some(repo_root),
+                [
+                    "diff-tree",
+                    "--root",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-r",
+                    "-z",
+                    "-M",
+                    oid,
+                ],
+                CommandOptions::read_only(),
+            ),
+        )?;
+
+        Ok(parse_commit_header_and_files(
+            &header_out.stdout_lossy(),
+            &files_out.stdout,
+        ))
+    }
+
+    pub async fn commit_file_diff(
+        &self,
+        repo_root: &Path,
+        oid: &str,
+        file_path: &str,
+    ) -> GitResult<Option<FileDiff>> {
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                [
+                    "show",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--unified=3",
+                    "--format=",
+                    "-M",
+                    oid,
+                    "--",
+                    file_path,
+                ],
+                CommandOptions::read_only(),
+            )
+            .await?;
+
+        let mut parsed = parse_unified_diff(&out.stdout_lossy());
+        Ok(parsed.pop())
     }
 
     pub async fn file_diff(
@@ -226,12 +572,7 @@ impl GitEngine {
             return synthesize_untracked_diff(repo_root, rel_path).await;
         }
 
-        let mut args = vec![
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--unified=3",
-        ];
+        let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--unified=3"];
         if staged {
             args.push("--cached");
         }
@@ -247,6 +588,23 @@ impl GitEngine {
         Ok(parsed.pop())
     }
 
+    pub async fn blame_file(&self, repo_root: &Path, rel_path: &str) -> GitResult<Vec<BlameLine>> {
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                ["blame", "--line-porcelain", "--", rel_path],
+                CommandOptions::read_only(),
+            )
+            .await?;
+
+        Ok(parse_line_porcelain_blame(&out.stdout_lossy()))
+    }
+
+    // =========================================================================
+    // Working Copy: Stage, Unstage, Discard, Interactive Patching & Commit
+    // =========================================================================
+
     pub async fn stage_files(&self, repo_root: &Path, paths: &[String]) -> GitResult<()> {
         if paths.is_empty() {
             return Ok(());
@@ -259,7 +617,9 @@ impl GitEngine {
             .run_exclusive(repo_root, move || async move {
                 let mut args = vec!["add".to_string(), "--".to_string()];
                 args.extend(owned_paths);
-                runner.exec(Some(&root), args, CommandOptions::default()).await?;
+                runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await?;
                 Ok(())
             })
             .await
@@ -281,9 +641,10 @@ impl GitEngine {
                     "--".to_string(),
                 ];
                 args.extend(owned_paths.clone());
-                let res = runner.exec(Some(&root), args, CommandOptions::default()).await;
+                let res = runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await;
                 if res.is_err() {
-                    // Fallback for unborn HEAD (initial commit before HEAD exists)
                     let mut rm_args = vec![
                         "rm".to_string(),
                         "--cached".to_string(),
@@ -300,7 +661,59 @@ impl GitEngine {
             .await
     }
 
-    /// Stage or unstage a single hunk or selected lines inside a hunk using `git apply --cached --unidiff-zero`.
+    pub async fn discard_files(
+        &self,
+        repo_root: &Path,
+        tracked_paths: &[String],
+        untracked_paths: &[String],
+    ) -> GitResult<()> {
+        if tracked_paths.is_empty() && untracked_paths.is_empty() {
+            return Ok(());
+        }
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let tracked = tracked_paths.to_vec();
+        let untracked = untracked_paths.to_vec();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                if !tracked.is_empty() {
+                    let mut args = vec![
+                        "restore".to_string(),
+                        "--worktree".to_string(),
+                        "--".to_string(),
+                    ];
+                    args.extend(tracked.clone());
+                    if runner
+                        .exec(Some(&root), args, CommandOptions::default())
+                        .await
+                        .is_err()
+                    {
+                        let mut fallback = vec!["checkout".to_string(), "--".to_string()];
+                        fallback.extend(tracked);
+                        runner
+                            .exec(Some(&root), fallback, CommandOptions::default())
+                            .await?;
+                    }
+                }
+
+                for rel in untracked {
+                    if rel.contains("..") {
+                        continue;
+                    }
+                    let target = root.join(&rel);
+                    if target.is_dir() {
+                        let _ = tokio::fs::remove_dir_all(&target).await;
+                    } else if target.exists() {
+                        let _ = tokio::fs::remove_file(&target).await;
+                    }
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// Stage, unstage, or discard a single hunk or selected lines inside a hunk.
     pub async fn apply_hunk_or_lines(
         &self,
         repo_root: &Path,
@@ -308,7 +721,9 @@ impl GitEngine {
         hunk_index: usize,
         selected_lines: Option<Vec<usize>>,
         unstage: bool,
+        discard_worktree: bool,
     ) -> GitResult<()> {
+        let is_reverse = unstage || discard_worktree;
         let Some(diff) = self.file_diff(repo_root, rel_path, unstage, false).await? else {
             return Err(GitError::ParseError(format!(
                 "No diff found for path '{}'",
@@ -320,7 +735,7 @@ impl GitEngine {
             &diff,
             hunk_index,
             selected_lines.as_deref(),
-            unstage,
+            is_reverse,
         )?;
 
         let root = repo_root.to_path_buf();
@@ -328,8 +743,11 @@ impl GitEngine {
 
         self.queues
             .run_exclusive(repo_root, move || async move {
-                let mut args = vec!["apply", "--cached", "--unidiff-zero"];
-                if unstage {
+                let mut args = vec!["apply", "--unidiff-zero"];
+                if !discard_worktree {
+                    args.push("--cached");
+                }
+                if is_reverse {
                     args.push("--reverse");
                 }
                 args.push("-");
@@ -354,6 +772,7 @@ impl GitEngine {
         repo_root: &Path,
         message: &str,
         amend: bool,
+        signoff: bool,
     ) -> GitResult<String> {
         let trimmed = message.trim();
         if trimmed.is_empty() {
@@ -371,6 +790,9 @@ impl GitEngine {
                 let mut args = vec!["commit", "-F", "-"];
                 if amend {
                     args.push("--amend");
+                }
+                if signoff {
+                    args.push("--signoff");
                 }
                 runner
                     .exec(
@@ -394,6 +816,727 @@ impl GitEngine {
             })
             .await
     }
+
+    // =========================================================================
+    // Branches, Tags, Merge, Rebase & History Rewriting
+    // =========================================================================
+
+    pub async fn checkout_ref(
+        &self,
+        repo_root: &Path,
+        target_ref: &str,
+        is_remote_branch: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = target_ref.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                if is_remote_branch {
+                    // e.g. `origin/feature/login` -> checkout local tracking branch `feature/login`
+                    if let Some((_, local_name)) = target.split_once('/') {
+                        let existing = runner
+                            .exec(
+                                Some(&root),
+                                ["show-ref", "--verify", &format!("refs/heads/{}", local_name)],
+                                CommandOptions {
+                                    read_only: true,
+                                    allowed_exit_codes: vec![0, 1],
+                                    ..CommandOptions::default()
+                                },
+                            )
+                            .await?;
+                        if existing.status_code == Some(0) {
+                            runner
+                                .exec(
+                                    Some(&root),
+                                    ["checkout", local_name],
+                                    CommandOptions::default(),
+                                )
+                                .await?;
+                        } else {
+                            runner
+                                .exec(
+                                    Some(&root),
+                                    ["checkout", "--track", &target],
+                                    CommandOptions::default(),
+                                )
+                                .await?;
+                        }
+                        return Ok(());
+                    }
+                }
+
+                runner
+                    .exec(
+                        Some(&root),
+                        ["checkout", &target],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn create_branch(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        start_point: Option<&str>,
+        checkout: bool,
+    ) -> GitResult<()> {
+        let branch_name = name.trim().to_string();
+        if branch_name.is_empty() {
+            return Err(GitError::ParseError("Branch name cannot be empty".to_string()));
+        }
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let start = start_point.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = if checkout {
+                    vec!["checkout".to_string(), "-b".to_string(), branch_name]
+                } else {
+                    vec!["branch".to_string(), branch_name]
+                };
+                if let Some(sp) = start {
+                    args.push(sp);
+                }
+                runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn delete_branch(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        force: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let branch_name = name.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let flag = if force { "-D" } else { "-d" };
+                runner
+                    .exec(
+                        Some(&root),
+                        ["branch", flag, &branch_name],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn rename_branch(
+        &self,
+        repo_root: &Path,
+        old_name: &str,
+        new_name: &str,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let old_b = old_name.trim().to_string();
+        let new_b = new_name.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["branch", "-m", &old_b, &new_b],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn merge_branch(
+        &self,
+        repo_root: &Path,
+        source_branch: &str,
+        no_ff: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let src = source_branch.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["merge".to_string()];
+                if no_ff {
+                    args.push("--no-ff".to_string());
+                }
+                args.push(src);
+                runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn rebase_onto(&self, repo_root: &Path, upstream: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = upstream.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["rebase", &target],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn cherry_pick(&self, repo_root: &Path, oid: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = oid.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["cherry-pick", &target],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn revert_commit(&self, repo_root: &Path, oid: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = oid.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["revert", "--no-edit", &target],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn reset_to_commit(
+        &self,
+        repo_root: &Path,
+        oid: &str,
+        mode: ResetMode,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = oid.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["reset", mode.as_git_flag(), &target],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn continue_or_abort_operation(
+        &self,
+        repo_root: &Path,
+        abort: bool,
+    ) -> GitResult<()> {
+        let git_dir = self.runner.resolve_git_dir(repo_root).await?;
+        let op_state = detect_operation_state(&git_dir);
+        if op_state == RepoOperationState::Normal {
+            return Ok(());
+        }
+
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let subcmd = match op_state {
+                    RepoOperationState::Merging => "merge",
+                    RepoOperationState::Rebasing => "rebase",
+                    RepoOperationState::CherryPicking => "cherry-pick",
+                    RepoOperationState::Reverting => "revert",
+                    RepoOperationState::Normal => return Ok(()),
+                };
+                let action = if abort { "--abort" } else { "--continue" };
+                // `-c core.editor=true` prevents `--continue` from hanging on interactive Vim
+                runner
+                    .exec(
+                        Some(&root),
+                        ["-c", "core.editor=true", subcmd, action],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn create_tag(
+        &self,
+        repo_root: &Path,
+        name: &str,
+        target_oid: Option<&str>,
+        message: Option<&str>,
+    ) -> GitResult<()> {
+        let tag_name = name.trim().to_string();
+        if tag_name.is_empty() {
+            return Err(GitError::ParseError("Tag name cannot be empty".to_string()));
+        }
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = target_oid.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let msg = message.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["tag".to_string()];
+                if let Some(m) = msg {
+                    args.push("-a".to_string());
+                    args.push(tag_name);
+                    args.push("-m".to_string());
+                    args.push(m);
+                } else {
+                    args.push(tag_name);
+                }
+                if let Some(t) = target {
+                    args.push(t);
+                }
+                runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn delete_tag(&self, repo_root: &Path, name: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let tag_name = name.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["tag", "-d", &tag_name],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    // =========================================================================
+    // Remotes: Fetch, Pull, Push & Remote Management
+    // =========================================================================
+
+    pub async fn add_remote(&self, repo_root: &Path, name: &str, url: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let remote_name = name.trim().to_string();
+        let remote_url = url.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["remote", "add", &remote_name, &remote_url],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn remove_remote(&self, repo_root: &Path, name: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let remote_name = name.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["remote", "remove", &remote_name],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn fetch(
+        &self,
+        repo_root: &Path,
+        remote: Option<&str>,
+        prune: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let remote_opt = remote.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["fetch".to_string(), "--tags".to_string()];
+                if prune {
+                    args.push("--prune".to_string());
+                }
+                if let Some(r) = remote_opt {
+                    args.push(r);
+                } else {
+                    args.push("--all".to_string());
+                }
+                runner
+                    .exec(Some(&root), args, CommandOptions::network())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn pull(
+        &self,
+        repo_root: &Path,
+        remote: Option<&str>,
+        branch: Option<&str>,
+        rebase: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let r_opt = remote.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let b_opt = branch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["pull".to_string()];
+                if rebase {
+                    args.push("--rebase".to_string());
+                }
+                if let Some(r) = r_opt {
+                    args.push(r);
+                    if let Some(b) = b_opt {
+                        args.push(b);
+                    }
+                }
+                runner
+                    .exec(Some(&root), args, CommandOptions::network())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn push(
+        &self,
+        repo_root: &Path,
+        remote: Option<&str>,
+        branch: Option<&str>,
+        set_upstream: bool,
+        force_with_lease: bool,
+        push_tags: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let r_name = remote
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "origin".to_string());
+        let b_opt = branch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["push".to_string()];
+                if set_upstream {
+                    args.push("--set-upstream".to_string());
+                }
+                if force_with_lease {
+                    args.push("--force-with-lease".to_string());
+                }
+                if push_tags {
+                    args.push("--tags".to_string());
+                }
+                args.push(r_name);
+                if let Some(b) = b_opt {
+                    args.push(b);
+                }
+                runner
+                    .exec(Some(&root), args, CommandOptions::network())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    // =========================================================================
+    // Stash Manager
+    // =========================================================================
+
+    pub async fn create_stash(
+        &self,
+        repo_root: &Path,
+        message: Option<&str>,
+        include_untracked: bool,
+        keep_index: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let msg = message.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let mut args = vec!["stash".to_string(), "push".to_string()];
+                if include_untracked {
+                    args.push("--include-untracked".to_string());
+                }
+                if keep_index {
+                    args.push("--keep-index".to_string());
+                }
+                if let Some(m) = msg {
+                    args.push("-m".to_string());
+                    args.push(m);
+                }
+                runner
+                    .exec(Some(&root), args, CommandOptions::default())
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn stash_diff(
+        &self,
+        repo_root: &Path,
+        stash_ref: &str,
+    ) -> GitResult<Vec<FileDiff>> {
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                [
+                    "stash",
+                    "show",
+                    "-p",
+                    "--include-untracked",
+                    "--no-color",
+                    "--unified=3",
+                    stash_ref,
+                ],
+                CommandOptions::read_only(),
+            )
+            .await;
+
+        let raw = match out {
+            Ok(o) => o.stdout_lossy(),
+            Err(_) => {
+                // Fallback for Git versions where `stash show --include-untracked` fails on stashes without untracked commits
+                self.runner
+                    .exec(
+                        Some(repo_root),
+                        ["stash", "show", "-p", "--no-color", "--unified=3", stash_ref],
+                        CommandOptions::read_only(),
+                    )
+                    .await?
+                    .stdout_lossy()
+            }
+        };
+
+        Ok(parse_unified_diff(&raw))
+    }
+
+    pub async fn apply_stash(
+        &self,
+        repo_root: &Path,
+        stash_ref: &str,
+        pop: bool,
+    ) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = stash_ref.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let action = if pop { "pop" } else { "apply" };
+                runner
+                    .exec(
+                        Some(&root),
+                        ["stash", action, &target],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn drop_stash(&self, repo_root: &Path, stash_ref: &str) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let target = stash_ref.trim().to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["stash", "drop", &target],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    // =========================================================================
+    // 3-Way Merge Conflict Inspector & Resolver + Submodules
+    // =========================================================================
+
+    pub async fn conflict_details(
+        &self,
+        repo_root: &Path,
+        rel_path: &str,
+    ) -> GitResult<ConflictFileDetails> {
+        let read_stage = |stage: u8| {
+            let spec = format!(":{}:{}", stage, rel_path);
+            let runner = self.runner.clone();
+            let root = repo_root.to_path_buf();
+            async move {
+                runner
+                    .exec(Some(&root), ["show", &spec], CommandOptions::read_only())
+                    .await
+                    .ok()
+                    .map(|o| o.stdout_lossy())
+            }
+        };
+
+        let (base_content, ours_content, theirs_content) =
+            tokio::join!(read_stage(1), read_stage(2), read_stage(3));
+
+        let full_path = repo_root.join(rel_path);
+        let working_bytes = tokio::fs::read(&full_path).await.unwrap_or_default();
+        let working_content = String::from_utf8_lossy(&working_bytes).into_owned();
+        let chunks = parse_conflict_markers(&working_content);
+
+        Ok(ConflictFileDetails {
+            file_path: rel_path.to_string(),
+            base_content,
+            ours_content,
+            theirs_content,
+            working_content,
+            chunks,
+        })
+    }
+
+    pub async fn resolve_conflict(
+        &self,
+        repo_root: &Path,
+        rel_path: &str,
+        resolution: ConflictResolution,
+    ) -> GitResult<()> {
+        if rel_path.contains("..") {
+            return Err(GitError::ParseError("Invalid relative file path".to_string()));
+        }
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+        let path_owned = rel_path.to_string();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                match resolution {
+                    ConflictResolution::Ours => {
+                        runner
+                            .exec(
+                                Some(&root),
+                                ["checkout", "--ours", "--", &path_owned],
+                                CommandOptions::default(),
+                            )
+                            .await?;
+                    }
+                    ConflictResolution::Theirs => {
+                        runner
+                            .exec(
+                                Some(&root),
+                                ["checkout", "--theirs", "--", &path_owned],
+                                CommandOptions::default(),
+                            )
+                            .await?;
+                    }
+                    ConflictResolution::Manual(merged_text) => {
+                        let target = root.join(&path_owned);
+                        tokio::fs::write(&target, merged_text.as_bytes()).await?;
+                    }
+                }
+
+                runner
+                    .exec(
+                        Some(&root),
+                        ["add", "--", &path_owned],
+                        CommandOptions::default(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn update_submodules(&self, repo_root: &Path) -> GitResult<()> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                runner
+                    .exec(
+                        Some(&root),
+                        ["submodule", "update", "--init", "--recursive"],
+                        CommandOptions::network(),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
 }
 
 async fn synthesize_untracked_diff(
@@ -406,7 +1549,6 @@ async fn synthesize_untracked_diff(
         Err(_) => return Ok(None),
     };
 
-    // Detect binary file via NUL byte in the first 8 KiB (matches Git's buffer_is_binary heuristic)
     let sample_len = bytes.len().min(8192);
     let is_binary = bytes[..sample_len].contains(&0);
 

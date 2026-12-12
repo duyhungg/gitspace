@@ -1,42 +1,326 @@
-import React from "react";
-import { Archive, Cloud, FileDiff, GitBranch, History } from "lucide-react";
-import type { RepositorySummary } from "../types/git";
+import React, { useMemo, useState } from "react";
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  Cloud,
+  Edit3,
+  FileDiff,
+  Folder,
+  FolderTree,
+  GitBranch,
+  GitMerge,
+  History,
+  Layers,
+  LayoutGrid,
+  Plus,
+  RefreshCw,
+  Tag,
+  Trash2,
+} from "lucide-react";
+import type { BranchItem, RepositorySummary, StashItem } from "../types/git";
+import type { WorkspaceViewMode } from "./TopToolbar";
 
-export type WorkspaceViewMode = "working-copy" | "history";
+interface BranchFolderNode {
+  name: string;
+  fullPrefix: string;
+  children: Map<string, BranchFolderNode>;
+  branches: BranchItem[];
+}
+
+function buildBranchTree(branches: BranchItem[]): BranchFolderNode {
+  const root: BranchFolderNode = {
+    name: "",
+    fullPrefix: "",
+    children: new Map(),
+    branches: [],
+  };
+
+  for (const b of branches) {
+    const parts = b.name.split("/");
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      const prefix = cur.fullPrefix ? `${cur.fullPrefix}/${seg}` : seg;
+      let child = cur.children.get(seg);
+      if (!child) {
+        child = {
+          name: seg,
+          fullPrefix: prefix,
+          children: new Map(),
+          branches: [],
+        };
+        cur.children.set(seg, child);
+      }
+      cur = child;
+    }
+    cur.branches.push(b);
+  }
+  return root;
+}
 
 interface SidebarProps {
   repo: RepositorySummary;
   viewMode: WorkspaceViewMode;
+  selectedStashRef: string | null;
+  isBusy: boolean;
   onChangeViewMode: (mode: WorkspaceViewMode) => void;
+  onCheckoutBranch: (name: string, isRemote: boolean) => void;
+  onMergeBranch: (sourceBranch: string) => void;
+  onRebaseOnto: (upstreamBranch: string) => void;
+  onRenameBranch: (oldName: string) => void;
+  onDeleteBranch: (name: string) => void;
+  onOpenBranchModal: () => void;
+  onOpenTagModal: () => void;
+  onCheckoutTag: (tagName: string) => void;
+  onDeleteTag: (tagName: string) => void;
+  onOpenStashModal: () => void;
+  onInspectStash: (stash: StashItem) => void;
+  onApplyStash: (stashRef: string, pop: boolean) => void;
+  onDropStash: (stashRef: string) => void;
+  onOpenSettingsModal: () => void;
+  onOpenWorktreePath: (path: string) => void;
+  onUpdateSubmodules: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   repo,
   viewMode,
+  selectedStashRef,
+  isBusy,
   onChangeViewMode,
+  onCheckoutBranch,
+  onMergeBranch,
+  onRebaseOnto,
+  onRenameBranch,
+  onDeleteBranch,
+  onOpenBranchModal,
+  onOpenTagModal,
+  onCheckoutTag,
+  onDeleteTag,
+  onOpenStashModal,
+  onInspectStash,
+  onApplyStash,
+  onDropStash,
+  onOpenSettingsModal,
+  onOpenWorktreePath,
+  onUpdateSubmodules,
 }) => {
+  const [collapsedSections, setCollapsedSections] = useState<
+    Record<string, boolean>
+  >({});
+  const [collapsedFolders, setCollapsedFolders] = useState<
+    Record<string, boolean>
+  >({});
+
   const dirtyCount =
     repo.status.staged.length +
     repo.status.unstaged.length +
     repo.status.conflicted.length;
 
-  const localBranches = repo.branches.filter((b) => !b.isRemote);
-  const remoteBranches = repo.branches.filter((b) => b.isRemote);
+  const localBranches = useMemo(
+    () => repo.branches.filter((b) => !b.isRemote),
+    [repo.branches]
+  );
+  const remoteBranches = useMemo(
+    () => repo.branches.filter((b) => b.isRemote),
+    [repo.branches]
+  );
+
+  const localTree = useMemo(() => buildBranchTree(localBranches), [localBranches]);
+  const remoteTree = useMemo(
+    () => buildBranchTree(remoteBranches),
+    [remoteBranches]
+  );
+
+  const toggleSection = (key: string) =>
+    setCollapsedSections((p) => ({ ...p, [key]: !p[key] }));
+  const toggleFolder = (key: string) =>
+    setCollapsedFolders((p) => ({ ...p, [key]: !p[key] }));
+
+  const renderBranchTree = (
+    node: BranchFolderNode,
+    depth: number,
+    isRemote: boolean
+  ): React.ReactNode => {
+    const folders = Array.from(node.children.values()).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+
+    return (
+      <React.Fragment key={`${isRemote ? "r" : "l"}:${node.fullPrefix}`}>
+        {folders.map((folder) => {
+          const folderKey = `${isRemote ? "remote" : "local"}:${folder.fullPrefix}`;
+          const isCollapsed = Boolean(collapsedFolders[folderKey]);
+          return (
+            <div key={folderKey}>
+              <div
+                className="tree-folder-row"
+                style={{ paddingLeft: 8 + depth * 12 }}
+                onClick={() => toggleFolder(folderKey)}
+              >
+                {isCollapsed ? (
+                  <ChevronRight size={12} />
+                ) : (
+                  <ChevronDown size={12} />
+                )}
+                {isRemote ? (
+                  <Cloud size={12} color="#a371f7" />
+                ) : (
+                  <Folder size={12} color="#58a6ff" />
+                )}
+                <span>{folder.name}</span>
+              </div>
+              {!isCollapsed && renderBranchTree(folder, depth + 1, isRemote)}
+            </div>
+          );
+        })}
+
+        {node.branches.map((branch) => {
+          const leafName = branch.name.split("/").pop() ?? branch.name;
+          return (
+            <div
+              key={branch.name}
+              className="sidebar-item"
+              style={{ paddingLeft: 8 + depth * 12 }}
+              title={`${branch.name} (${branch.shortOid}) — Double-click to checkout`}
+              onDoubleClick={() =>
+                !isBusy && onCheckoutBranch(branch.name, isRemote)
+              }
+            >
+              <span className="sidebar-item-left">
+                <GitBranch
+                  size={12}
+                  color={
+                    branch.isCurrent
+                      ? "#3fb950"
+                      : isRemote
+                      ? "#a371f7"
+                      : undefined
+                  }
+                />
+                <span
+                  style={{
+                    fontWeight: branch.isCurrent ? 700 : 400,
+                    color: branch.isCurrent ? "#ffffff" : undefined,
+                  }}
+                >
+                  {leafName}
+                </span>
+              </span>
+
+              <span
+                className="sidebar-oid"
+                style={{ fontSize: 10.5, opacity: 0.55, fontFamily: "var(--font-mono)" }}
+              >
+                {branch.shortOid}
+              </span>
+
+              <span className="sidebar-row-actions">
+                {!branch.isCurrent && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      disabled={isBusy}
+                      title={`Checkout ${branch.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCheckoutBranch(branch.name, isRemote);
+                      }}
+                    >
+                      Switch
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-icon"
+                      disabled={isBusy}
+                      title={`Merge '${branch.name}' into current branch`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMergeBranch(branch.name);
+                      }}
+                    >
+                      <GitMerge size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      disabled={isBusy}
+                      title={`Rebase current branch onto '${branch.name}'`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRebaseOnto(branch.name);
+                      }}
+                    >
+                      Rebase
+                    </button>
+                  </>
+                )}
+                {!isRemote && (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-icon"
+                    disabled={isBusy}
+                    title="Rename branch"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRenameBranch(branch.name);
+                    }}
+                  >
+                    <Edit3 size={10} />
+                  </button>
+                )}
+                {!isRemote && !branch.isCurrent && (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-danger btn-icon"
+                    disabled={isBusy}
+                    title="Delete branch"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteBranch(branch.name);
+                    }}
+                  >
+                    <Trash2 size={10} />
+                  </button>
+                )}
+              </span>
+            </div>
+          );
+        })}
+      </React.Fragment>
+    );
+  };
 
   return (
     <aside className="sidebar">
+      {/* WORKSPACE VIEWS */}
       <div>
-        <div className="sidebar-section-title">Workspace</div>
+        <div className="sidebar-section-header">
+          <span>Workspace</span>
+        </div>
         <button
           type="button"
           className={`sidebar-item ${viewMode === "working-copy" ? "active" : ""}`}
           onClick={() => onChangeViewMode("working-copy")}
         >
           <span className="sidebar-item-left">
-            <FileDiff size={14} />
+            <FileDiff size={13} />
             <span>Working Copy</span>
           </span>
-          {dirtyCount > 0 && <span className="count-badge">{dirtyCount}</span>}
+          {dirtyCount > 0 && (
+            <span
+              className="badge-count"
+              style={
+                repo.status.conflicted.length > 0
+                  ? { background: "rgba(248,81,73,0.3)", color: "#ff948d" }
+                  : undefined
+              }
+            >
+              {dirtyCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -45,62 +329,279 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onChangeViewMode("history")}
         >
           <span className="sidebar-item-left">
-            <History size={14} />
-            <span>Log / History</span>
+            <History size={13} />
+            <span>Log / Commit Graph</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`sidebar-item ${viewMode === "smart-unified" ? "active" : ""}`}
+          onClick={() => onChangeViewMode("smart-unified")}
+        >
+          <span className="sidebar-item-left">
+            <LayoutGrid size={13} />
+            <span>SmartGit All-in-One</span>
           </span>
         </button>
       </div>
 
+      {/* LOCAL BRANCHES */}
       <div>
-        <div className="sidebar-section-title">Branches ({localBranches.length})</div>
-        {localBranches.map((branch) => (
-          <div
-            key={branch.name}
-            className="sidebar-item"
-            title={`${branch.name} (${branch.shortOid})`}
-            onClick={() => onChangeViewMode("history")}
+        <div
+          className="sidebar-section-header"
+          onClick={() => toggleSection("branches")}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {collapsedSections.branches ? (
+              <ChevronRight size={11} />
+            ) : (
+              <ChevronDown size={11} />
+            )}
+            Branches ({localBranches.length})
+          </span>
+          <button
+            type="button"
+            className="btn btn-xs btn-icon"
+            title="New Branch"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenBranchModal();
+            }}
           >
-            <span className="sidebar-item-left">
-              <GitBranch
-                size={13}
-                color={branch.isCurrent ? "#3fb950" : undefined}
-              />
-              <span style={{ fontWeight: branch.isCurrent ? 600 : 400 }}>
-                {branch.name}
+            <Plus size={11} />
+          </button>
+        </div>
+        {!collapsedSections.branches && renderBranchTree(localTree, 0, false)}
+      </div>
+
+      {/* REMOTES */}
+      <div>
+        <div
+          className="sidebar-section-header"
+          onClick={() => toggleSection("remotes")}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {collapsedSections.remotes ? (
+              <ChevronRight size={11} />
+            ) : (
+              <ChevronDown size={11} />
+            )}
+            Remotes ({repo.remotes.length})
+          </span>
+          <button
+            type="button"
+            className="btn btn-xs btn-icon"
+            title="Manage Remotes"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSettingsModal();
+            }}
+          >
+            <Plus size={11} />
+          </button>
+        </div>
+        {!collapsedSections.remotes && renderBranchTree(remoteTree, 0, true)}
+      </div>
+
+      {/* TAGS */}
+      <div>
+        <div
+          className="sidebar-section-header"
+          onClick={() => toggleSection("tags")}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {collapsedSections.tags ? (
+              <ChevronRight size={11} />
+            ) : (
+              <ChevronDown size={11} />
+            )}
+            Tags ({repo.tags.length})
+          </span>
+          <button
+            type="button"
+            className="btn btn-xs btn-icon"
+            title="New Tag"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenTagModal();
+            }}
+          >
+            <Plus size={11} />
+          </button>
+        </div>
+        {!collapsedSections.tags &&
+          repo.tags.map((tag) => (
+            <div
+              key={tag.name}
+              className="sidebar-item"
+              title={tag.message ? `${tag.name}: ${tag.message}` : tag.name}
+            >
+              <span className="sidebar-item-left">
+                <Tag size={12} color="#e3b341" />
+                <span>{tag.name}</span>
               </span>
-            </span>
-            <span style={{ fontSize: 11, opacity: 0.6 }}>{branch.shortOid}</span>
-          </div>
-        ))}
+              <span
+                className="sidebar-oid"
+                style={{ fontSize: 10.5, opacity: 0.55, fontFamily: "var(--font-mono)" }}
+              >
+                {tag.shortOid}
+              </span>
+              <span className="sidebar-row-actions">
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={isBusy}
+                  onClick={() => onCheckoutTag(tag.name)}
+                >
+                  Checkout
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger btn-icon"
+                  disabled={isBusy}
+                  onClick={() => onDeleteTag(tag.name)}
+                >
+                  <Trash2 size={10} />
+                </button>
+              </span>
+            </div>
+          ))}
       </div>
 
+      {/* STASHES */}
       <div>
-        <div className="sidebar-section-title">Remotes ({remoteBranches.length})</div>
-        {remoteBranches.map((remote) => (
-          <div key={remote.name} className="sidebar-item" title={remote.name}>
-            <span className="sidebar-item-left">
-              <Cloud size={13} />
-              <span>{remote.name}</span>
-            </span>
-          </div>
-        ))}
-      </div>
-
-      <div>
-        <div className="sidebar-section-title">Stashes ({repo.stashes.length})</div>
-        {repo.stashes.map((stash) => (
-          <div
-            key={stash.reference}
-            className="sidebar-item"
-            title={stash.message}
+        <div
+          className="sidebar-section-header"
+          onClick={() => toggleSection("stashes")}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {collapsedSections.stashes ? (
+              <ChevronRight size={11} />
+            ) : (
+              <ChevronDown size={11} />
+            )}
+            Stashes ({repo.stashes.length})
+          </span>
+          <button
+            type="button"
+            className="btn btn-xs btn-icon"
+            title="Stash Working Changes"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenStashModal();
+            }}
           >
-            <span className="sidebar-item-left">
-              <Archive size={13} />
-              <span>{stash.reference}: {stash.message}</span>
-            </span>
-          </div>
-        ))}
+            <Plus size={11} />
+          </button>
+        </div>
+        {!collapsedSections.stashes &&
+          repo.stashes.map((stash) => (
+            <div
+              key={stash.reference}
+              className={`sidebar-item ${
+                viewMode === "stash" && selectedStashRef === stash.reference
+                  ? "active"
+                  : ""
+              }`}
+              title={`${stash.reference}: ${stash.message}`}
+              onClick={() => onInspectStash(stash)}
+            >
+              <span className="sidebar-item-left">
+                <Archive size={12} color="#56d4dd" />
+                <span>
+                  {stash.reference}: {stash.message}
+                </span>
+              </span>
+              <span className="sidebar-row-actions">
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={isBusy}
+                  title="Pop Stash (Apply & Drop)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onApplyStash(stash.reference, true);
+                  }}
+                >
+                  Pop
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={isBusy}
+                  title="Apply Stash (Keep in list)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onApplyStash(stash.reference, false);
+                  }}
+                >
+                  Apply
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger btn-icon"
+                  disabled={isBusy}
+                  title="Drop Stash"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDropStash(stash.reference);
+                  }}
+                >
+                  <Trash2 size={10} />
+                </button>
+              </span>
+            </div>
+          ))}
       </div>
+
+      {/* WORKTREES (SmartGit Power Feature) */}
+      {repo.worktrees.length > 1 && (
+        <div>
+          <div className="sidebar-section-header">
+            <span>Worktrees ({repo.worktrees.length})</span>
+          </div>
+          {repo.worktrees.map((wt) => (
+            <div
+              key={wt.path}
+              className="sidebar-item"
+              title={wt.path}
+              onClick={() => onOpenWorktreePath(wt.path)}
+            >
+              <span className="sidebar-item-left">
+                <FolderTree size={12} color="#3fb950" />
+                <span>{wt.branch ?? wt.headShortOid}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* SUBMODULES */}
+      {repo.submodules.length > 0 && (
+        <div>
+          <div className="sidebar-section-header">
+            <span>Submodules ({repo.submodules.length})</span>
+            <button
+              type="button"
+              className="btn btn-xs btn-icon"
+              title="Update & Sync Submodules"
+              onClick={onUpdateSubmodules}
+            >
+              <RefreshCw size={10} />
+            </button>
+          </div>
+          {repo.submodules.map((sub) => (
+            <div key={sub.path} className="sidebar-item" title={sub.status}>
+              <span className="sidebar-item-left">
+                <Layers size={12} />
+                <span>{sub.path}</span>
+              </span>
+              <span style={{ fontSize: 10, opacity: 0.6 }}>{sub.shortOid}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </aside>
   );
 };

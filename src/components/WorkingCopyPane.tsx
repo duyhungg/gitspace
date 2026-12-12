@@ -1,11 +1,12 @@
 import React, { useState } from "react";
+import { AlertTriangle, FolderTree, List, RotateCcw, Search } from "lucide-react";
 import type {
-  FileChangeKind,
   FileDiff,
   RepoStatusSnapshot,
   WorkingFileChange,
 } from "../types/git";
-import { DiffViewer } from "./DiffViewer";
+import { DiffViewer, type DiffDisplayMode } from "./DiffViewer";
+import { FileTreeList } from "./FileTreeList";
 
 export interface SelectedDiffTarget {
   path: string;
@@ -13,135 +14,212 @@ export interface SelectedDiffTarget {
   untracked: boolean;
 }
 
+const CONVENTIONAL_PREFIXES = [
+  "feat: ",
+  "fix: ",
+  "refactor: ",
+  "perf: ",
+  "docs: ",
+  "chore: ",
+];
+
 interface WorkingCopyPaneProps {
   status: RepoStatusSnapshot;
   selectedFile: SelectedDiffTarget | null;
   currentDiff: FileDiff | null;
+  diffDisplayMode: DiffDisplayMode;
   isBusy: boolean;
+  compactMode?: boolean;
+  onChangeDiffDisplayMode: (mode: DiffDisplayMode) => void;
   onSelectFile: (target: SelectedDiffTarget) => void;
   onStageFiles: (paths: string[]) => void;
   onUnstageFiles: (paths: string[]) => void;
+  onDiscardFiles: (items: WorkingFileChange[]) => void;
+  onResolveConflictFile: (filePath: string) => void;
+  onOpenBlame: (filePath: string) => void;
+  onOpenFileHistory: (filePath: string) => void;
   onApplyHunkOrLines: (
     hunkIndex: number,
     selectedLines: number[] | null,
-    unstage: boolean
+    unstage: boolean,
+    discardWorktree: boolean
   ) => void;
-  onCommit: (message: string, amend: boolean) => Promise<void>;
-}
-
-function statusBadge(kind: FileChangeKind): { label: string; className: string } {
-  switch (kind) {
-    case "added":
-      return { label: "A", className: "status-pill status-added" };
-    case "deleted":
-      return { label: "D", className: "status-pill status-deleted" };
-    case "renamed":
-      return { label: "R", className: "status-pill status-renamed" };
-    case "untracked":
-      return { label: "?", className: "status-pill status-untracked" };
-    default:
-      return { label: "M", className: "status-pill status-modified" };
-  }
+  onCommit: (
+    message: string,
+    amend: boolean,
+    signoff: boolean,
+    pushAfter: boolean
+  ) => Promise<void>;
 }
 
 export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
   status,
   selectedFile,
   currentDiff,
+  diffDisplayMode,
   isBusy,
+  compactMode = false,
+  onChangeDiffDisplayMode,
   onSelectFile,
   onStageFiles,
   onUnstageFiles,
+  onDiscardFiles,
+  onResolveConflictFile,
+  onOpenBlame,
+  onOpenFileHistory,
   onApplyHunkOrLines,
   onCommit,
 }) => {
+  const [treeMode, setTreeMode] = useState(false);
+  const [filterText, setFilterText] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
   const [amend, setAmend] = useState(false);
+  const [signoff, setSignoff] = useState(false);
+  const [pushAfter, setPushAfter] = useState(false);
 
   const firstLineLength = commitMessage.split("\n")[0]?.length ?? 0;
   const canCommit =
     commitMessage.trim().length > 0 &&
     (status.staged.length > 0 || amend) &&
+    status.conflicted.length === 0 &&
     !isBusy;
 
   const handleCommitSubmit = async () => {
     if (!canCommit) return;
-    await onCommit(commitMessage, amend);
+    await onCommit(commitMessage, amend, signoff, pushAfter);
     setCommitMessage("");
     setAmend(false);
   };
 
-  const renderFileRow = (item: WorkingFileChange, staged: boolean) => {
-    const badge = statusBadge(item.kind);
-    const isSelected =
-      selectedFile?.path === item.path && selectedFile?.staged === staged;
-
-    return (
-      <div
-        key={`${staged ? "staged" : "unstaged"}:${item.path}`}
-        className={`file-row ${isSelected ? "selected" : ""}`}
-        onClick={() =>
-          onSelectFile({
-            path: item.path,
-            staged,
-            untracked: item.kind === "untracked",
-          })
-        }
-      >
-        <span className="file-row-path" title={item.path}>
-          <span className={badge.className}>{badge.label}</span>
-          <span>{item.path}</span>
-        </span>
-        <button
-          type="button"
-          className="btn btn-xs"
-          disabled={isBusy}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (staged) {
-              onUnstageFiles([item.path]);
-            } else {
-              onStageFiles([item.path]);
-            }
-          }}
-        >
-          {staged ? "Unstage" : "Stage"}
-        </button>
-      </div>
-    );
+  const applyConventionalPrefix = (prefix: string) => {
+    setCommitMessage((prev) => {
+      const stripped = prev.replace(/^(feat|fix|refactor|perf|docs|chore)(\([^)]+\))?:\s*/i, "");
+      return `${prefix}${stripped}`;
+    });
   };
 
-  return (
-    <div className="working-copy-grid">
-      <div className="file-lists-column">
-        {/* Staged Files */}
-        <div className="file-pane">
-          <div className="pane-header">
-            <span>Staged Files ({status.staged.length})</span>
-            <button
-              type="button"
-              className="btn btn-xs"
-              disabled={status.staged.length === 0 || isBusy}
-              onClick={() => onUnstageFiles(status.staged.map((f) => f.path))}
-            >
-              Unstage All
-            </button>
-          </div>
-          <div className="file-list">
-            {status.staged.length === 0 ? (
-              <div style={{ padding: 12, color: "var(--text-muted)" }}>
-                No files staged for commit.
-              </div>
-            ) : (
-              status.staged.map((item) => renderFileRow(item, true))
-            )}
-          </div>
+  const fileColumnContent = (
+    <div
+      className="file-lists-column"
+      style={compactMode ? { borderRight: "none", height: "100%" } : undefined}
+    >
+      {/* File Filter & Flat/Tree Toggle Bar */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 5,
+          padding: "5px 8px",
+          borderBottom: "1px solid var(--border)",
+          background: "var(--bg-panel)",
+        }}
+      >
+        <Search size={12} color="var(--text-muted)" />
+        <input
+          type="text"
+          className="input-field"
+          style={{ flex: 1, padding: "3px 7px", fontSize: 11.5 }}
+          placeholder="Filter modified files…"
+          value={filterText}
+          onChange={(e) => setFilterText(e.target.value)}
+        />
+        <div className="segmented-control">
+          <button
+            type="button"
+            className={`segmented-btn ${!treeMode ? "active" : ""}`}
+            onClick={() => setTreeMode(false)}
+            title="Flat File List"
+          >
+            <List size={12} />
+          </button>
+          <button
+            type="button"
+            className={`segmented-btn ${treeMode ? "active" : ""}`}
+            onClick={() => setTreeMode(true)}
+            title="SourceTree Hierarchical Directory Tree"
+          >
+            <FolderTree size={12} />
+          </button>
         </div>
+      </div>
 
-        {/* Unstaged Files */}
-        <div className="file-pane">
-          <div className="pane-header">
-            <span>Unstaged Files ({status.unstaged.length})</span>
+      {/* Conflicted Files Section (if any) */}
+      {status.conflicted.length > 0 && (
+        <div
+          className="file-pane"
+          style={{
+            flex: "0 0 auto",
+            maxHeight: 150,
+            borderBottom: "1px solid rgba(248,81,73,0.45)",
+          }}
+        >
+          <div
+            className="pane-header"
+            style={{ background: "rgba(248,81,73,0.16)", color: "#ffa198" }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <AlertTriangle size={13} />
+              Merge Conflicts ({status.conflicted.length})
+            </span>
+          </div>
+          <FileTreeList
+            items={status.conflicted}
+            treeMode={treeMode}
+            filterText={filterText}
+            selectedPath={selectedFile?.path ?? null}
+            isBusy={isBusy}
+            onSelect={(item) => onResolveConflictFile(item.path)}
+            onResolveConflict={(item) => onResolveConflictFile(item.path)}
+          />
+        </div>
+      )}
+
+      {/* Staged Files */}
+      <div className="file-pane">
+        <div className="pane-header">
+          <span>Staged ({status.staged.length})</span>
+          <button
+            type="button"
+            className="btn btn-xs"
+            disabled={status.staged.length === 0 || isBusy}
+            onClick={() => onUnstageFiles(status.staged.map((f) => f.path))}
+          >
+            Unstage All
+          </button>
+        </div>
+        <FileTreeList
+          items={status.staged}
+          treeMode={treeMode}
+          filterText={filterText}
+          selectedPath={selectedFile?.staged ? selectedFile.path : null}
+          primaryActionLabel="Unstage"
+          isBusy={isBusy}
+          onSelect={(item) =>
+            onSelectFile({ path: item.path, staged: true, untracked: false })
+          }
+          onPrimaryAction={(item) => onUnstageFiles([item.path])}
+          onOpenBlame={onOpenBlame}
+          onOpenFileHistory={onOpenFileHistory}
+        />
+      </div>
+
+      {/* Unstaged Files */}
+      <div className="file-pane">
+        <div className="pane-header">
+          <span>Unstaged ({status.unstaged.length})</span>
+          <div style={{ display: "flex", gap: 4 }}>
+            {status.unstaged.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-xs btn-danger"
+                disabled={isBusy}
+                title="Discard all unstaged & untracked changes"
+                onClick={() => onDiscardFiles(status.unstaged)}
+              >
+                <RotateCcw size={10} />
+                <span>Discard All</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-xs"
@@ -151,62 +229,130 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
               Stage All
             </button>
           </div>
-          <div className="file-list">
-            {status.unstaged.length === 0 ? (
-              <div style={{ padding: 12, color: "var(--text-muted)" }}>
-                Working tree clean.
-              </div>
-            ) : (
-              status.unstaged.map((item) => renderFileRow(item, false))
-            )}
-          </div>
+        </div>
+        <FileTreeList
+          items={status.unstaged}
+          treeMode={treeMode}
+          filterText={filterText}
+          selectedPath={!selectedFile?.staged ? selectedFile?.path ?? null : null}
+          primaryActionLabel="Stage"
+          isBusy={isBusy}
+          onSelect={(item) =>
+            onSelectFile({
+              path: item.path,
+              staged: false,
+              untracked: item.kind === "untracked",
+            })
+          }
+          onPrimaryAction={(item) => onStageFiles([item.path])}
+          onDiscard={(item) => onDiscardFiles([item])}
+          onOpenBlame={onOpenBlame}
+          onOpenFileHistory={onOpenFileHistory}
+        />
+      </div>
+
+      {/* Commit Composer */}
+      <div className="commit-box">
+        <div className="conventional-chips">
+          {CONVENTIONAL_PREFIXES.map((prefix) => (
+            <button
+              key={prefix}
+              type="button"
+              className="chip"
+              onClick={() => applyConventionalPrefix(prefix)}
+            >
+              {prefix.trim()}
+            </button>
+          ))}
         </div>
 
-        {/* Commit Composer */}
-        <div className="commit-box">
-          <textarea
-            className="commit-textarea"
-            placeholder="Commit summary (50 chars recommended)…"
-            value={commitMessage}
-            onChange={(e) => setCommitMessage(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                void handleCommitSubmit();
-              }
-            }}
-          />
-          <div className="commit-footer">
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+        <textarea
+          className="commit-textarea"
+          placeholder="Commit message (⌘Enter / Ctrl+Enter to commit)…"
+          value={commitMessage}
+          onChange={(e) => setCommitMessage(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              void handleCommitSubmit();
+            }
+          }}
+        />
+
+        <div className="commit-footer">
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={amend}
                 onChange={(e) => setAmend(e.target.checked)}
               />
-              <span>Amend last commit</span>
+              <span>Amend</span>
             </label>
-            <span style={{ color: firstLineLength > 72 ? "var(--red)" : firstLineLength > 50 ? "var(--amber)" : undefined }}>
-              {firstLineLength}/50
-            </span>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={signoff}
+                onChange={(e) => setSignoff(e.target.checked)}
+              />
+              <span>Sign-off</span>
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={pushAfter}
+                onChange={(e) => setPushAfter(e.target.checked)}
+              />
+              <span>Push immediately</span>
+            </label>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ justifyContent: "center", padding: "7px 12px" }}
-            disabled={!canCommit}
-            onClick={() => void handleCommitSubmit()}
+          <span
+            style={{
+              fontFamily: "var(--font-mono)",
+              color:
+                firstLineLength > 72
+                  ? "var(--red)"
+                  : firstLineLength > 50
+                  ? "var(--amber)"
+                  : undefined,
+            }}
           >
-            Commit to {status.branch.head || "HEAD"}
-          </button>
+            {firstLineLength}/50
+          </span>
         </div>
-      </div>
 
-      {/* Interactive Unified Diff & Hunk/Line Stager */}
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ justifyContent: "center", padding: "6px 12px" }}
+          disabled={!canCommit}
+          onClick={() => void handleCommitSubmit()}
+        >
+          {pushAfter
+            ? `Commit & Push to ${status.branch.head || "HEAD"}`
+            : `Commit to ${status.branch.head || "HEAD"}`}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (compactMode) {
+    return fileColumnContent;
+  }
+
+  return (
+    <div className="working-copy-grid">
+      {fileColumnContent}
+
       <DiffViewer
         diff={currentDiff}
         isStagedView={selectedFile?.staged ?? false}
         isBusy={isBusy}
+        displayMode={diffDisplayMode}
+        onChangeDisplayMode={onChangeDiffDisplayMode}
         onApplyHunkOrLines={onApplyHunkOrLines}
+        onOpenBlame={onOpenBlame}
+        onOpenFileHistory={onOpenFileHistory}
       />
     </div>
   );

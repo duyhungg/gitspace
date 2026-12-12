@@ -1,41 +1,190 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { FolderGit2, FolderOpen } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, FolderGit2, FolderOpen, GitFork } from "lucide-react";
+import {
+  CloneOrInitModal,
+  CommandPaletteModal,
+  CreateBranchModal,
+  CreateStashModal,
+  CreateTagModal,
+  PullModal,
+  PushModal,
+  RepoSettingsModal,
+  type PaletteAction,
+} from "./components/ActionModals";
+import { BlameModal } from "./components/BlameModal";
 import { CommitGraphCanvas } from "./components/CommitGraphCanvas";
-import { Sidebar, type WorkspaceViewMode } from "./components/Sidebar";
-import { TopToolbar } from "./components/TopToolbar";
+import { ConflictResolverModal } from "./components/ConflictResolverModal";
+import { DiffViewer, type DiffDisplayMode } from "./components/DiffViewer";
+import { GitConsoleDrawer } from "./components/GitConsoleDrawer";
+import { Sidebar } from "./components/Sidebar";
+import { StashInspectorPane } from "./components/StashInspectorPane";
+import { TopToolbar, type WorkspaceViewMode } from "./components/TopToolbar";
 import {
   WorkingCopyPane,
   type SelectedDiffTarget,
 } from "./components/WorkingCopyPane";
 import { gitApi } from "./lib/ipc";
 import type {
+  BlameLine,
+  CommandLogEntry,
   CommitGraphRow,
+  ConflictFileDetails,
+  ConflictResolution,
   FileDiff,
   GitEnvironment,
+  GraphQueryOptions,
   RepositorySummary,
   RepoStatusSnapshot,
+  ResetMode,
+  StashItem,
+  WorkingFileChange,
 } from "./types/git";
+
+const STORAGE_RECENT_REPOS = "gitspace.recentRepos";
+const STORAGE_VIEW_MODE = "gitspace.viewMode";
+const STORAGE_DIFF_MODE = "gitspace.diffMode";
+
+function loadRecentRepos(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_RECENT_REPOS);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentRepos(paths: string[]) {
+  try {
+    localStorage.setItem(STORAGE_RECENT_REPOS, JSON.stringify(paths.slice(0, 12)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+type ActiveModal =
+  | null
+  | { kind: "clone-init" }
+  | { kind: "branch"; startPoint: string | null }
+  | { kind: "tag"; targetOid: string | null }
+  | { kind: "stash" }
+  | { kind: "pull" }
+  | { kind: "push" }
+  | { kind: "settings" }
+  | { kind: "palette" }
+  | { kind: "conflict"; details: ConflictFileDetails }
+  | { kind: "blame"; filePath: string; lines: BlameLine[] };
 
 export const App: React.FC = () => {
   const [gitEnv, setGitEnv] = useState<GitEnvironment | null>(null);
   const [repositories, setRepositories] = useState<RepositorySummary[]>([]);
+  const [recentRepos, setRecentRepos] = useState<string[]>(() => loadRecentRepos());
   const [activeRepoPath, setActiveRepoPath] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<WorkspaceViewMode>("working-copy");
+
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>(() => {
+    const saved = localStorage.getItem(STORAGE_VIEW_MODE);
+    return saved === "history" || saved === "smart-unified" ? saved : "working-copy";
+  });
+
+  const [diffDisplayMode, setDiffDisplayMode] = useState<DiffDisplayMode>(() => {
+    return localStorage.getItem(STORAGE_DIFF_MODE) === "split" ? "split" : "unified";
+  });
 
   const [commitsByRepo, setCommitsByRepo] = useState<
     Record<string, CommitGraphRow[]>
   >({});
-  const [selectedFile, setSelectedFile] = useState<SelectedDiffTarget | null>(
-    null
-  );
+  const [graphQueryByRepo, setGraphQueryByRepo] = useState<
+    Record<string, GraphQueryOptions>
+  >({});
+
+  const [selectedFile, setSelectedFile] = useState<SelectedDiffTarget | null>(null);
   const [currentDiff, setCurrentDiff] = useState<FileDiff | null>(null);
+  const [smartCommitDiff, setSmartCommitDiff] = useState<FileDiff | null>(null);
+
+  const [inspectedStash, setInspectedStash] = useState<StashItem | null>(null);
+  const [stashDiffs, setStashDiffs] = useState<FileDiff[]>([]);
+
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [commandLog, setCommandLog] = useState<CommandLogEntry[]>([]);
+
   const [isBusy, setIsBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [toastBanner, setToastBanner] = useState<string | null>(null);
 
   const activeRepo =
     repositories.find((r) => r.rootPath === activeRepoPath) ?? null;
+  const activeQuery =
+    (activeRepoPath ? graphQueryByRepo[activeRepoPath] : undefined) ?? {};
 
-  // Detect System Git on startup; in browser preview mode, pre-open the demo repository
+  const showToast = useCallback((msg: string) => {
+    setToastBanner(msg);
+    window.setTimeout(() => {
+      setToastBanner((curr) => (curr === msg ? null : curr));
+    }, 2800);
+  }, []);
+
+  const refreshCommandLog = useCallback(async () => {
+    try {
+      const entries = await gitApi.getCommandLog();
+      setCommandLog(entries);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const recordRecentRepo = useCallback((rootPath: string) => {
+    setRecentRepos((prev) => {
+      const next = [rootPath, ...prev.filter((p) => p !== rootPath)].slice(0, 12);
+      saveRecentRepos(next);
+      return next;
+    });
+  }, []);
+
+  const upsertRepositorySummary = useCallback((summary: RepositorySummary) => {
+    setRepositories((prev) => {
+      const exists = prev.some((r) => r.rootPath === summary.rootPath);
+      return exists
+        ? prev.map((r) => (r.rootPath === summary.rootPath ? summary : r))
+        : [...prev, summary];
+    });
+  }, []);
+
+  const updateRepoStatus = useCallback(
+    (repoPath: string, nextStatus: RepoStatusSnapshot) => {
+      setRepositories((prev) =>
+        prev.map((repo) =>
+          repo.rootPath === repoPath ? { ...repo, status: nextStatus } : repo
+        )
+      );
+    },
+    []
+  );
+
+  const refreshRepo = useCallback(
+    async (repoPath: string, customQuery?: GraphQueryOptions) => {
+      try {
+        const q = customQuery ?? graphQueryByRepo[repoPath] ?? {};
+        const [summary, graph] = await Promise.all([
+          gitApi.openRepository(repoPath),
+          gitApi.getCommitGraph(repoPath, q),
+        ]);
+        upsertRepositorySummary(summary);
+        setCommitsByRepo((prev) => ({ ...prev, [summary.rootPath]: graph }));
+        recordRecentRepo(summary.rootPath);
+        if (consoleOpen) {
+          void refreshCommandLog();
+        }
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [consoleOpen, graphQueryByRepo, recordRecentRepo, refreshCommandLog, upsertRepositorySummary]
+  );
+
+  // Startup initialization
   useEffect(() => {
     void (async () => {
       try {
@@ -56,36 +205,53 @@ export const App: React.FC = () => {
     })();
   }, []);
 
-  const updateRepoStatus = useCallback(
-    (repoPath: string, nextStatus: RepoStatusSnapshot) => {
-      setRepositories((prev) =>
-        prev.map((repo) =>
-          repo.rootPath === repoPath ? { ...repo, status: nextStatus } : repo
-        )
-      );
-    },
-    []
-  );
-
-  const refreshRepo = useCallback(async (repoPath: string) => {
-    try {
-      const [summary, graph] = await Promise.all([
-        gitApi.openRepository(repoPath),
-        gitApi.getCommitGraph(repoPath),
-      ]);
-      setRepositories((prev) => {
-        const exists = prev.some((r) => r.rootPath === summary.rootPath);
-        return exists
-          ? prev.map((r) => (r.rootPath === summary.rootPath ? summary : r))
-          : [...prev, summary];
-      });
-      setCommitsByRepo((prev) => ({ ...prev, [summary.rootPath]: graph }));
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+  // Persist layout preferences
+  useEffect(() => {
+    if (viewMode !== "stash") {
+      try {
+        localStorage.setItem(STORAGE_VIEW_MODE, viewMode);
+      } catch {
+        // Ignore
+      }
     }
-  }, []);
+  }, [viewMode]);
 
-  // Subscribe to debounced Rust file watcher events (`repo://changed`)
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_DIFF_MODE, diffDisplayMode);
+    } catch {
+      // Ignore
+    }
+  }, [diffDisplayMode]);
+
+  // Global keyboard shortcuts (⌘K Command Palette, ⌘R Refresh, ⌘1/2/3 View Switcher)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+
+      if (e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setActiveModal({ kind: "palette" });
+      } else if (e.key.toLowerCase() === "r" && activeRepoPath) {
+        e.preventDefault();
+        void refreshRepo(activeRepoPath);
+      } else if (e.key === "1") {
+        e.preventDefault();
+        setViewMode("working-copy");
+      } else if (e.key === "2") {
+        e.preventDefault();
+        setViewMode("history");
+      } else if (e.key === "3") {
+        e.preventDefault();
+        setViewMode("smart-unified");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeRepoPath, refreshRepo]);
+
+  // Subscribe to debounced Rust file system watcher events
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     void gitApi
@@ -100,7 +266,7 @@ export const App: React.FC = () => {
     };
   }, [refreshRepo]);
 
-  // Load diff whenever `selectedFile` or active repo status changes
+  // Refresh working-tree diff whenever `selectedFile` or repo status updates
   useEffect(() => {
     if (!activeRepo || !selectedFile) {
       setCurrentDiff(null);
@@ -126,33 +292,47 @@ export const App: React.FC = () => {
           stillExists.kind === "untracked"
         );
         setCurrentDiff(diff);
+        setSmartCommitDiff(null);
       } catch (err) {
         setErrorBanner(err instanceof Error ? err.message : String(err));
       }
     })();
   }, [activeRepo, selectedFile]);
 
-  const handleOpenRepoDialog = async () => {
+  const runAction = async (task: () => Promise<void>) => {
     try {
-      const picked = await gitApi.pickRepositoryDirectory();
-      if (!picked) return;
       setIsBusy(true);
       setErrorBanner(null);
-      const summary = await gitApi.openRepository(picked);
-      const graph = await gitApi.getCommitGraph(summary.rootPath);
-
-      setRepositories((prev) => {
-        const filtered = prev.filter((r) => r.rootPath !== summary.rootPath);
-        return [...filtered, summary];
-      });
-      setCommitsByRepo((prev) => ({ ...prev, [summary.rootPath]: graph }));
-      setActiveRepoPath(summary.rootPath);
-      setSelectedFile(null);
+      await task();
+      if (consoleOpen) {
+        void refreshCommandLog();
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
+      if (consoleOpen) {
+        void refreshCommandLog();
+      }
     } finally {
       setIsBusy(false);
     }
+  };
+
+  const openRepoByPath = async (path: string) => {
+    await runAction(async () => {
+      const summary = await gitApi.openRepository(path);
+      const graph = await gitApi.getCommitGraph(summary.rootPath);
+      upsertRepositorySummary(summary);
+      setCommitsByRepo((prev) => ({ ...prev, [summary.rootPath]: graph }));
+      setActiveRepoPath(summary.rootPath);
+      setSelectedFile(null);
+      recordRecentRepo(summary.rootPath);
+    });
+  };
+
+  const handleOpenRepoDialog = async () => {
+    const picked = await gitApi.pickDirectory("Select Local Git Repository");
+    if (!picked) return;
+    await openRepoByPath(picked);
   };
 
   const handleCloseRepo = async (repoPath: string) => {
@@ -166,71 +346,84 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleStageFiles = async (paths: string[]) => {
+  const handleOpenBlame = (filePath: string) => {
     if (!activeRepo) return;
-    try {
-      setIsBusy(true);
-      setErrorBanner(null);
-      const nextStatus = await gitApi.stageFiles(activeRepo.rootPath, paths);
-      updateRepoStatus(activeRepo.rootPath, nextStatus);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsBusy(false);
-    }
+    void runAction(async () => {
+      const lines = await gitApi.getFileBlame(activeRepo.rootPath, filePath);
+      setActiveModal({ kind: "blame", filePath, lines });
+    });
   };
 
-  const handleUnstageFiles = async (paths: string[]) => {
+  const handleOpenFileHistory = (filePath: string) => {
     if (!activeRepo) return;
-    try {
-      setIsBusy(true);
-      setErrorBanner(null);
-      const nextStatus = await gitApi.unstageFiles(activeRepo.rootPath, paths);
-      updateRepoStatus(activeRepo.rootPath, nextStatus);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsBusy(false);
-    }
+    const nextQ: GraphQueryOptions = {
+      ...activeQuery,
+      filePath,
+    };
+    setGraphQueryByRepo((p) => ({ ...p, [activeRepo.rootPath]: nextQ }));
+    setViewMode("history");
+    void refreshRepo(activeRepo.rootPath, nextQ);
   };
 
-  const handleApplyHunkOrLines = async (
-    hunkIndex: number,
-    selectedLines: number[] | null,
-    unstage: boolean
-  ) => {
-    if (!activeRepo || !selectedFile) return;
-    try {
-      setIsBusy(true);
-      setErrorBanner(null);
-      const nextStatus = await gitApi.applyHunkOrLines(
+  const handleOpenConflictResolver = (filePath: string) => {
+    if (!activeRepo) return;
+    void runAction(async () => {
+      const details = await gitApi.getConflictDetails(
         activeRepo.rootPath,
-        selectedFile.path,
-        hunkIndex,
-        selectedLines,
-        unstage
+        filePath
       );
-      updateRepoStatus(activeRepo.rootPath, nextStatus);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsBusy(false);
-    }
+      setActiveModal({ kind: "conflict", details });
+    });
   };
 
-  const handleCommit = async (message: string, amend: boolean) => {
-    if (!activeRepo) return;
-    try {
-      setIsBusy(true);
-      setErrorBanner(null);
-      await gitApi.createCommit(activeRepo.rootPath, message, amend);
-      await refreshRepo(activeRepo.rootPath);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsBusy(false);
+  const paletteActions: PaletteAction[] = useMemo(() => {
+    const list: PaletteAction[] = [
+      { id: "open", label: "Open Local Repository…", run: () => void handleOpenRepoDialog() },
+      { id: "clone", label: "Clone / Initialize Repository…", run: () => setActiveModal({ kind: "clone-init" }) },
+      { id: "view-wc", label: "Switch to Working Copy View", shortcut: "⌘1", run: () => setViewMode("working-copy") },
+      { id: "view-hist", label: "Switch to Log / Commit Graph View", shortcut: "⌘2", run: () => setViewMode("history") },
+      { id: "view-smart", label: "Switch to SmartGit All-in-One Layout", shortcut: "⌘3", run: () => setViewMode("smart-unified") },
+      {
+        id: "diff-toggle",
+        label: `Switch Diff Mode to ${diffDisplayMode === "unified" ? "Side-by-Side Split" : "Unified"}`,
+        run: () => setDiffDisplayMode((m) => (m === "unified" ? "split" : "unified")),
+      },
+      {
+        id: "console-toggle",
+        label: "Toggle Git Command Output Log",
+        run: () => {
+          setConsoleOpen((prev) => {
+            const next = !prev;
+            if (next) void refreshCommandLog();
+            return next;
+          });
+        },
+      },
+    ];
+
+    if (activeRepo) {
+      list.push(
+        { id: "refresh", label: "Refresh Repository Status", shortcut: "⌘R", run: () => void refreshRepo(activeRepo.rootPath) },
+        {
+          id: "fetch",
+          label: "Fetch All Remotes (--prune)",
+          run: () =>
+            void runAction(async () => {
+              await gitApi.fetchRemote(activeRepo.rootPath, null, true);
+              await refreshRepo(activeRepo.rootPath);
+              showToast("Fetched all remotes.");
+            }),
+        },
+        { id: "pull", label: "Pull from Remote…", run: () => setActiveModal({ kind: "pull" }) },
+        { id: "push", label: "Push to Remote…", run: () => setActiveModal({ kind: "push" }) },
+        { id: "branch", label: "Create New Branch…", run: () => setActiveModal({ kind: "branch", startPoint: null }) },
+        { id: "tag", label: "Create New Tag…", run: () => setActiveModal({ kind: "tag", targetOid: null }) },
+        { id: "stash", label: "Stash Working Tree Changes…", run: () => setActiveModal({ kind: "stash" }) },
+        { id: "settings", label: "Repository Remotes & Git Identity…", run: () => setActiveModal({ kind: "settings" }) }
+      );
     }
-  };
+    return list;
+  }, [activeRepo, diffDisplayMode, refreshCommandLog, refreshRepo, showToast]);
 
   return (
     <div className="app-shell">
@@ -238,19 +431,93 @@ export const App: React.FC = () => {
         repositories={repositories}
         activeRepoPath={activeRepoPath}
         gitEnv={gitEnv}
+        viewMode={viewMode}
+        consoleOpen={consoleOpen}
         isBusy={isBusy}
+        onChangeViewMode={setViewMode}
         onSelectRepo={(path) => {
           setActiveRepoPath(path);
           setSelectedFile(null);
         }}
         onCloseRepo={(path) => void handleCloseRepo(path)}
         onOpenRepoDialog={() => void handleOpenRepoDialog()}
+        onOpenCloneModal={() => setActiveModal({ kind: "clone-init" })}
         onRefresh={() => activeRepo && void refreshRepo(activeRepo.rootPath)}
+        onFetch={() => {
+          if (!activeRepo) return;
+          void runAction(async () => {
+            await gitApi.fetchRemote(activeRepo.rootPath, null, true);
+            await refreshRepo(activeRepo.rootPath);
+            showToast("Fetched latest refs from all remotes.");
+          });
+        }}
+        onOpenPullModal={() => setActiveModal({ kind: "pull" })}
+        onOpenPushModal={() => setActiveModal({ kind: "push" })}
+        onOpenBranchModal={() =>
+          setActiveModal({ kind: "branch", startPoint: null })
+        }
+        onOpenTagModal={() => setActiveModal({ kind: "tag", targetOid: null })}
+        onOpenStashModal={() => setActiveModal({ kind: "stash" })}
+        onOpenSettingsModal={() => setActiveModal({ kind: "settings" })}
+        onOpenCommandPalette={() => setActiveModal({ kind: "palette" })}
+        onToggleConsole={() => {
+          setConsoleOpen((prev) => {
+            const next = !prev;
+            if (next) void refreshCommandLog();
+            return next;
+          });
+        }}
       />
+
+      {/* In-Progress Multi-Step Git Operation Banner (Merge / Rebase / Cherry-Pick / Revert) */}
+      {activeRepo && activeRepo.status.operationState !== "normal" && (
+        <div className="op-banner">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertTriangle size={14} />
+            <span>
+              <strong>{activeRepo.status.operationState.toUpperCase()}</strong> in
+              progress on <strong>{activeRepo.status.branch.head}</strong>.
+              {activeRepo.status.conflicted.length > 0
+                ? ` Resolve ${activeRepo.status.conflicted.length} conflicted file(s) before continuing.`
+                : " All conflicts resolved — ready to continue."}
+            </span>
+          </span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-xs btn-success"
+              disabled={isBusy || activeRepo.status.conflicted.length > 0}
+              onClick={() =>
+                void runAction(async () => {
+                  await gitApi.continueOrAbortOperation(activeRepo.rootPath, false);
+                  await refreshRepo(activeRepo.rootPath);
+                  showToast("Operation completed.");
+                })
+              }
+            >
+              Continue
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs btn-danger"
+              disabled={isBusy}
+              onClick={() =>
+                void runAction(async () => {
+                  await gitApi.continueOrAbortOperation(activeRepo.rootPath, true);
+                  await refreshRepo(activeRepo.rootPath);
+                  showToast("Operation aborted.");
+                })
+              }
+            >
+              Abort
+            </button>
+          </div>
+        </div>
+      )}
 
       {errorBanner && (
         <div className="error-banner">
-          <span>{errorBanner}</span>
+          <span style={{ userSelect: "text" }}>{errorBanner}</span>
           <button
             type="button"
             className="btn btn-xs"
@@ -261,55 +528,861 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {!activeRepo ? (
-        <div className="empty-state">
-          <FolderGit2 size={44} color="#3b82f6" />
-          <div style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)" }}>
-            Welcome to SourceSpace
-          </div>
-          <div style={{ maxWidth: 440, lineHeight: 1.5 }}>
-            Fast, lightweight Git GUI Client for macOS and Windows powered by Rust & System Git.
-            Open a local Git repository to inspect your working tree, stage hunks/lines, and browse the commit graph.
-          </div>
+      {toastBanner && (
+        <div className="toast-banner">
+          <span>{toastBanner}</span>
           <button
             type="button"
-            className="btn btn-primary"
-            onClick={() => void handleOpenRepoDialog()}
+            className="btn btn-xs"
+            onClick={() => setToastBanner(null)}
           >
-            <FolderOpen size={15} />
-            <span>Open Local Repository…</span>
+            OK
           </button>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      {!activeRepo ? (
+        <div className="empty-state" style={{ flex: 1 }}>
+          <FolderGit2 size={46} color="#3b82f6" />
+          <div style={{ fontSize: 17, fontWeight: 700, color: "var(--text-primary)" }}>
+            Git Space
+          </div>
+          <div style={{ maxWidth: 480, lineHeight: 1.55 }}>
+            The best of <strong>SourceTree</strong> and <strong>SmartGit</strong> in one fast,
+            native Rust + System Git client for macOS &amp; Windows.
+          </div>
+
+          <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleOpenRepoDialog()}
+            >
+              <FolderOpen size={14} />
+              <span>Open Local Repository…</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setActiveModal({ kind: "clone-init" })}
+            >
+              <GitFork size={14} />
+              <span>Clone or Initialize…</span>
+            </button>
+          </div>
+
+          {recentRepos.length > 0 && (
+            <div
+              style={{
+                marginTop: 18,
+                width: "100%",
+                maxWidth: 500,
+                textAlign: "left",
+                border: "1px solid var(--border)",
+                borderRadius: 8,
+                background: "var(--bg-panel)",
+                padding: 10,
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  textTransform: "uppercase",
+                  color: "var(--text-muted)",
+                  marginBottom: 6,
+                }}
+              >
+                Recent Repositories
+              </div>
+              {recentRepos.map((path) => (
+                <button
+                  key={path}
+                  type="button"
+                  className="sidebar-item"
+                  onClick={() => void openRepoByPath(path)}
+                >
+                  <span className="sidebar-item-left">
+                    <FolderGit2 size={13} color="#3b82f6" />
+                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
+                      {path}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       ) : (
         <div className="workspace-body">
           <Sidebar
             repo={activeRepo}
             viewMode={viewMode}
+            selectedStashRef={inspectedStash?.reference ?? null}
+            isBusy={isBusy}
             onChangeViewMode={setViewMode}
+            onCheckoutBranch={(name, isRemote) =>
+              void runAction(async () => {
+                await gitApi.checkoutRef(activeRepo.rootPath, name, isRemote);
+                await refreshRepo(activeRepo.rootPath);
+                showToast(`Switched to ${name}`);
+              })
+            }
+            onMergeBranch={(sourceBranch) => {
+              if (
+                !window.confirm(
+                  `Merge '${sourceBranch}' into '${activeRepo.status.branch.head}'?`
+                )
+              ) {
+                return;
+              }
+              void runAction(async () => {
+                await gitApi.mergeBranch(activeRepo.rootPath, sourceBranch, false);
+                await refreshRepo(activeRepo.rootPath);
+                showToast(`Merged ${sourceBranch}`);
+              });
+            }}
+            onRebaseOnto={(upstream) => {
+              if (
+                !window.confirm(
+                  `Rebase '${activeRepo.status.branch.head}' onto '${upstream}'?`
+                )
+              ) {
+                return;
+              }
+              void runAction(async () => {
+                await gitApi.rebaseOnto(activeRepo.rootPath, upstream);
+                await refreshRepo(activeRepo.rootPath);
+                showToast(`Rebased onto ${upstream}`);
+              });
+            }}
+            onRenameBranch={(oldName) => {
+              const newName = window.prompt(`Rename branch '${oldName}' to:`, oldName);
+              if (!newName || newName.trim() === oldName) return;
+              void runAction(async () => {
+                await gitApi.renameBranch(activeRepo.rootPath, oldName, newName.trim());
+                await refreshRepo(activeRepo.rootPath);
+              });
+            }}
+            onDeleteBranch={(name) => {
+              if (!window.confirm(`Delete local branch '${name}'?`)) return;
+              void runAction(async () => {
+                try {
+                  await gitApi.deleteBranch(activeRepo.rootPath, name, false);
+                } catch {
+                  if (
+                    window.confirm(
+                      `Branch '${name}' is not fully merged. Force delete (-D)?`
+                    )
+                  ) {
+                    await gitApi.deleteBranch(activeRepo.rootPath, name, true);
+                  }
+                }
+                await refreshRepo(activeRepo.rootPath);
+              });
+            }}
+            onOpenBranchModal={() =>
+              setActiveModal({ kind: "branch", startPoint: null })
+            }
+            onOpenTagModal={() => setActiveModal({ kind: "tag", targetOid: null })}
+            onCheckoutTag={(tagName) =>
+              void runAction(async () => {
+                await gitApi.checkoutRef(activeRepo.rootPath, tagName, false);
+                await refreshRepo(activeRepo.rootPath);
+              })
+            }
+            onDeleteTag={(tagName) => {
+              if (!window.confirm(`Delete tag '${tagName}'?`)) return;
+              void runAction(async () => {
+                await gitApi.deleteTag(activeRepo.rootPath, tagName);
+                await refreshRepo(activeRepo.rootPath);
+              });
+            }}
+            onOpenStashModal={() => setActiveModal({ kind: "stash" })}
+            onInspectStash={(stash) => {
+              setInspectedStash(stash);
+              setViewMode("stash");
+              void runAction(async () => {
+                const diffs = await gitApi.getStashDiff(
+                  activeRepo.rootPath,
+                  stash.reference
+                );
+                setStashDiffs(diffs);
+              });
+            }}
+            onApplyStash={(stashRef, pop) =>
+              void runAction(async () => {
+                await gitApi.applyStash(activeRepo.rootPath, stashRef, pop);
+                await refreshRepo(activeRepo.rootPath);
+                if (pop && inspectedStash?.reference === stashRef) {
+                  setViewMode("working-copy");
+                  setInspectedStash(null);
+                }
+                showToast(pop ? `Popped ${stashRef}` : `Applied ${stashRef}`);
+              })
+            }
+            onDropStash={(stashRef) => {
+              if (!window.confirm(`Drop '${stashRef}' permanently?`)) return;
+              void runAction(async () => {
+                await gitApi.dropStash(activeRepo.rootPath, stashRef);
+                await refreshRepo(activeRepo.rootPath);
+                if (inspectedStash?.reference === stashRef) {
+                  setViewMode("working-copy");
+                  setInspectedStash(null);
+                }
+              });
+            }}
+            onOpenSettingsModal={() => setActiveModal({ kind: "settings" })}
+            onOpenWorktreePath={(wtPath) => void openRepoByPath(wtPath)}
+            onUpdateSubmodules={() =>
+              void runAction(async () => {
+                await gitApi.updateSubmodules(activeRepo.rootPath);
+                await refreshRepo(activeRepo.rootPath);
+                showToast("Submodules updated.");
+              })
+            }
           />
 
           <main style={{ minWidth: 0, minHeight: 0 }}>
-            {viewMode === "working-copy" ? (
+            {viewMode === "working-copy" && (
               <WorkingCopyPane
                 status={activeRepo.status}
                 selectedFile={selectedFile}
                 currentDiff={currentDiff}
+                diffDisplayMode={diffDisplayMode}
                 isBusy={isBusy}
+                onChangeDiffDisplayMode={setDiffDisplayMode}
                 onSelectFile={setSelectedFile}
-                onStageFiles={(paths) => void handleStageFiles(paths)}
-                onUnstageFiles={(paths) => void handleUnstageFiles(paths)}
-                onApplyHunkOrLines={(hunkIdx, lines, unstage) =>
-                  void handleApplyHunkOrLines(hunkIdx, lines, unstage)
+                onStageFiles={(paths) =>
+                  void runAction(async () => {
+                    const next = await gitApi.stageFiles(
+                      activeRepo.rootPath,
+                      paths
+                    );
+                    updateRepoStatus(activeRepo.rootPath, next);
+                  })
                 }
-                onCommit={handleCommit}
+                onUnstageFiles={(paths) =>
+                  void runAction(async () => {
+                    const next = await gitApi.unstageFiles(
+                      activeRepo.rootPath,
+                      paths
+                    );
+                    updateRepoStatus(activeRepo.rootPath, next);
+                  })
+                }
+                onDiscardFiles={(items: WorkingFileChange[]) => {
+                  const label =
+                    items.length === 1
+                      ? `'${items[0].path}'`
+                      : `${items.length} files`;
+                  if (
+                    !window.confirm(
+                      `Permanently discard working tree changes in ${label}? This cannot be undone.`
+                    )
+                  ) {
+                    return;
+                  }
+                  const tracked = items
+                    .filter((i) => i.kind !== "untracked")
+                    .map((i) => i.path);
+                  const untracked = items
+                    .filter((i) => i.kind === "untracked")
+                    .map((i) => i.path);
+                  void runAction(async () => {
+                    const next = await gitApi.discardFiles(
+                      activeRepo.rootPath,
+                      tracked,
+                      untracked
+                    );
+                    updateRepoStatus(activeRepo.rootPath, next);
+                  });
+                }}
+                onResolveConflictFile={handleOpenConflictResolver}
+                onOpenBlame={handleOpenBlame}
+                onOpenFileHistory={handleOpenFileHistory}
+                onApplyHunkOrLines={(hunkIdx, lines, unstage, discardWorktree) => {
+                  if (!selectedFile) return;
+                  void runAction(async () => {
+                    const next = await gitApi.applyHunkOrLines(
+                      activeRepo.rootPath,
+                      selectedFile.path,
+                      hunkIdx,
+                      lines,
+                      unstage,
+                      discardWorktree
+                    );
+                    updateRepoStatus(activeRepo.rootPath, next);
+                  });
+                }}
+                onCommit={async (message, amend, signoff, pushAfter) => {
+                  await runAction(async () => {
+                    const sha = await gitApi.createCommit(
+                      activeRepo.rootPath,
+                      message,
+                      amend,
+                      signoff
+                    );
+                    if (pushAfter) {
+                      await gitApi.pushRemote(
+                        activeRepo.rootPath,
+                        null,
+                        activeRepo.status.branch.head || null,
+                        !activeRepo.status.branch.upstream,
+                        false,
+                        false
+                      );
+                      showToast(`Committed ${sha} and pushed to remote.`);
+                    } else {
+                      showToast(`Created commit ${sha}.`);
+                    }
+                    await refreshRepo(activeRepo.rootPath);
+                  });
+                }}
               />
-            ) : (
+            )}
+
+            {viewMode === "history" && (
               <CommitGraphCanvas
+                repoPath={activeRepo.rootPath}
                 commits={commitsByRepo[activeRepo.rootPath] ?? []}
+                branches={activeRepo.branches}
+                query={activeQuery}
+                diffDisplayMode={diffDisplayMode}
+                isBusy={isBusy}
+                onChangeQuery={(nextQ) => {
+                  setGraphQueryByRepo((p) => ({
+                    ...p,
+                    [activeRepo.rootPath]: nextQ,
+                  }));
+                  void refreshRepo(activeRepo.rootPath, nextQ);
+                }}
+                onChangeDiffDisplayMode={setDiffDisplayMode}
+                onCheckoutCommit={(oid) => {
+                  if (
+                    !window.confirm(
+                      `Checkout commit ${oid.slice(0, 7)} (detached HEAD)?`
+                    )
+                  ) {
+                    return;
+                  }
+                  void runAction(async () => {
+                    await gitApi.checkoutRef(activeRepo.rootPath, oid, false);
+                    await refreshRepo(activeRepo.rootPath);
+                  });
+                }}
+                onCreateBranchAtCommit={(oid) =>
+                  setActiveModal({ kind: "branch", startPoint: oid })
+                }
+                onCreateTagAtCommit={(oid) =>
+                  setActiveModal({ kind: "tag", targetOid: oid })
+                }
+                onCherryPickCommit={(oid) => {
+                  if (
+                    !window.confirm(
+                      `Cherry-pick commit ${oid.slice(0, 7)} onto current branch?`
+                    )
+                  ) {
+                    return;
+                  }
+                  void runAction(async () => {
+                    await gitApi.cherryPickCommit(activeRepo.rootPath, oid);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Cherry-picked ${oid.slice(0, 7)}`);
+                  });
+                }}
+                onRevertCommit={(oid) => {
+                  if (
+                    !window.confirm(
+                      `Create a new commit reverting ${oid.slice(0, 7)}?`
+                    )
+                  ) {
+                    return;
+                  }
+                  void runAction(async () => {
+                    await gitApi.revertCommit(activeRepo.rootPath, oid);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Reverted ${oid.slice(0, 7)}`);
+                  });
+                }}
+                onMergeCommit={(oid) =>
+                  void runAction(async () => {
+                    await gitApi.mergeBranch(activeRepo.rootPath, oid, false);
+                    await refreshRepo(activeRepo.rootPath);
+                  })
+                }
+                onRebaseOntoCommit={(oid) => {
+                  if (
+                    !window.confirm(`Rebase current branch onto ${oid.slice(0, 7)}?`)
+                  ) {
+                    return;
+                  }
+                  void runAction(async () => {
+                    await gitApi.rebaseOnto(activeRepo.rootPath, oid);
+                    await refreshRepo(activeRepo.rootPath);
+                  });
+                }}
+                onResetToCommit={(oid: string, mode: ResetMode) => {
+                  const warn =
+                    mode === "hard"
+                      ? `HARD RESET to ${oid.slice(0, 7)}? ALL uncommitted working tree & staged changes will be permanently lost!`
+                      : `Reset HEAD (${mode}) to ${oid.slice(0, 7)}?`;
+                  if (!window.confirm(warn)) return;
+                  void runAction(async () => {
+                    await gitApi.resetToCommit(activeRepo.rootPath, oid, mode);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast(`Reset (${mode}) to ${oid.slice(0, 7)}`);
+                  });
+                }}
+                onOpenBlame={handleOpenBlame}
+                onOpenFileHistory={handleOpenFileHistory}
+              />
+            )}
+
+            {/* SmartGit Standard All-in-One Window (Working Tree + Journal Graph + Live Diff) */}
+            {viewMode === "smart-unified" && (
+              <div className="smartgit-standard-grid">
+                <div
+                  style={{
+                    gridRow: "1 / span 2",
+                    borderRight: "1px solid var(--border)",
+                    minHeight: 0,
+                  }}
+                >
+                  <WorkingCopyPane
+                    compactMode
+                    status={activeRepo.status}
+                    selectedFile={selectedFile}
+                    currentDiff={currentDiff}
+                    diffDisplayMode={diffDisplayMode}
+                    isBusy={isBusy}
+                    onChangeDiffDisplayMode={setDiffDisplayMode}
+                    onSelectFile={(target) => {
+                      setSmartCommitDiff(null);
+                      setSelectedFile(target);
+                    }}
+                    onStageFiles={(paths) =>
+                      void runAction(async () => {
+                        const next = await gitApi.stageFiles(
+                          activeRepo.rootPath,
+                          paths
+                        );
+                        updateRepoStatus(activeRepo.rootPath, next);
+                      })
+                    }
+                    onUnstageFiles={(paths) =>
+                      void runAction(async () => {
+                        const next = await gitApi.unstageFiles(
+                          activeRepo.rootPath,
+                          paths
+                        );
+                        updateRepoStatus(activeRepo.rootPath, next);
+                      })
+                    }
+                    onDiscardFiles={(items) => {
+                      if (
+                        !window.confirm(
+                          `Discard changes in ${items.length} file(s)?`
+                        )
+                      ) {
+                        return;
+                      }
+                      void runAction(async () => {
+                        const next = await gitApi.discardFiles(
+                          activeRepo.rootPath,
+                          items
+                            .filter((i) => i.kind !== "untracked")
+                            .map((i) => i.path),
+                          items
+                            .filter((i) => i.kind === "untracked")
+                            .map((i) => i.path)
+                        );
+                        updateRepoStatus(activeRepo.rootPath, next);
+                      });
+                    }}
+                    onResolveConflictFile={handleOpenConflictResolver}
+                    onOpenBlame={handleOpenBlame}
+                    onOpenFileHistory={handleOpenFileHistory}
+                    onApplyHunkOrLines={() => {}}
+                    onCommit={async (message, amend, signoff, pushAfter) => {
+                      await runAction(async () => {
+                        const sha = await gitApi.createCommit(
+                          activeRepo.rootPath,
+                          message,
+                          amend,
+                          signoff
+                        );
+                        if (pushAfter) {
+                          await gitApi.pushRemote(
+                            activeRepo.rootPath,
+                            null,
+                            activeRepo.status.branch.head || null,
+                            !activeRepo.status.branch.upstream,
+                            false,
+                            false
+                          );
+                        }
+                        showToast(`Committed ${sha}.`);
+                        await refreshRepo(activeRepo.rootPath);
+                      });
+                    }}
+                  />
+                </div>
+
+                {/* Top Right: Compact Journal Graph */}
+                <div style={{ minHeight: 0, minWidth: 0 }}>
+                  <CommitGraphCanvas
+                    compactJournalOnly
+                    repoPath={activeRepo.rootPath}
+                    commits={commitsByRepo[activeRepo.rootPath] ?? []}
+                    branches={activeRepo.branches}
+                    query={activeQuery}
+                    diffDisplayMode={diffDisplayMode}
+                    isBusy={isBusy}
+                    onChangeQuery={(nextQ) => {
+                      setGraphQueryByRepo((p) => ({
+                        ...p,
+                        [activeRepo.rootPath]: nextQ,
+                      }));
+                      void refreshRepo(activeRepo.rootPath, nextQ);
+                    }}
+                    onChangeDiffDisplayMode={setDiffDisplayMode}
+                    onSelectCommitFileDiff={(d) => {
+                      if (!selectedFile) setSmartCommitDiff(d);
+                    }}
+                    onCheckoutCommit={(oid) =>
+                      void runAction(async () => {
+                        await gitApi.checkoutRef(activeRepo.rootPath, oid, false);
+                        await refreshRepo(activeRepo.rootPath);
+                      })
+                    }
+                    onCreateBranchAtCommit={(oid) =>
+                      setActiveModal({ kind: "branch", startPoint: oid })
+                    }
+                    onCreateTagAtCommit={(oid) =>
+                      setActiveModal({ kind: "tag", targetOid: oid })
+                    }
+                    onCherryPickCommit={(oid) =>
+                      void runAction(async () => {
+                        await gitApi.cherryPickCommit(activeRepo.rootPath, oid);
+                        await refreshRepo(activeRepo.rootPath);
+                      })
+                    }
+                    onRevertCommit={(oid) =>
+                      void runAction(async () => {
+                        await gitApi.revertCommit(activeRepo.rootPath, oid);
+                        await refreshRepo(activeRepo.rootPath);
+                      })
+                    }
+                    onMergeCommit={(oid) =>
+                      void runAction(async () => {
+                        await gitApi.mergeBranch(activeRepo.rootPath, oid, false);
+                        await refreshRepo(activeRepo.rootPath);
+                      })
+                    }
+                    onRebaseOntoCommit={(oid) =>
+                      void runAction(async () => {
+                        await gitApi.rebaseOnto(activeRepo.rootPath, oid);
+                        await refreshRepo(activeRepo.rootPath);
+                      })
+                    }
+                    onResetToCommit={(oid, mode) =>
+                      void runAction(async () => {
+                        await gitApi.resetToCommit(activeRepo.rootPath, oid, mode);
+                        await refreshRepo(activeRepo.rootPath);
+                      })
+                    }
+                    onOpenBlame={handleOpenBlame}
+                    onOpenFileHistory={handleOpenFileHistory}
+                  />
+                </div>
+
+                {/* Bottom Right: Live Diff Viewer */}
+                <div style={{ minHeight: 0, minWidth: 0 }}>
+                  <DiffViewer
+                    diff={selectedFile ? currentDiff : smartCommitDiff}
+                    isStagedView={selectedFile?.staged ?? false}
+                    readOnly={!selectedFile}
+                    isBusy={isBusy}
+                    displayMode={diffDisplayMode}
+                    onChangeDisplayMode={setDiffDisplayMode}
+                    onApplyHunkOrLines={
+                      selectedFile
+                        ? (hunkIdx, lines, unstage, discardWorktree) => {
+                            void runAction(async () => {
+                              const next = await gitApi.applyHunkOrLines(
+                                activeRepo.rootPath,
+                                selectedFile.path,
+                                hunkIdx,
+                                lines,
+                                unstage,
+                                discardWorktree
+                              );
+                              updateRepoStatus(activeRepo.rootPath, next);
+                            });
+                          }
+                        : undefined
+                    }
+                    onOpenBlame={handleOpenBlame}
+                    onOpenFileHistory={handleOpenFileHistory}
+                  />
+                </div>
+              </div>
+            )}
+
+            {viewMode === "stash" && inspectedStash && (
+              <StashInspectorPane
+                stash={inspectedStash}
+                diffs={stashDiffs}
+                diffDisplayMode={diffDisplayMode}
+                isBusy={isBusy}
+                onChangeDiffDisplayMode={setDiffDisplayMode}
+                onApplyStash={(stashRef, pop) =>
+                  void runAction(async () => {
+                    await gitApi.applyStash(activeRepo.rootPath, stashRef, pop);
+                    await refreshRepo(activeRepo.rootPath);
+                    if (pop) {
+                      setViewMode("working-copy");
+                      setInspectedStash(null);
+                    }
+                    showToast(pop ? `Popped ${stashRef}` : `Applied ${stashRef}`);
+                  })
+                }
+                onDropStash={(stashRef) => {
+                  if (!window.confirm(`Drop '${stashRef}' permanently?`)) return;
+                  void runAction(async () => {
+                    await gitApi.dropStash(activeRepo.rootPath, stashRef);
+                    await refreshRepo(activeRepo.rootPath);
+                    setViewMode("working-copy");
+                    setInspectedStash(null);
+                  });
+                }}
               />
             )}
           </main>
         </div>
+      )}
+
+      {/* Bottom Git CLI Command Console Drawer */}
+      {consoleOpen && (
+        <GitConsoleDrawer
+          entries={commandLog}
+          onRefresh={() => void refreshCommandLog()}
+          onClear={() =>
+            void (async () => {
+              await gitApi.clearCommandLog();
+              setCommandLog([]);
+            })()
+          }
+          onClose={() => setConsoleOpen(false)}
+        />
+      )}
+
+      {/* Modals */}
+      {activeModal?.kind === "clone-init" && (
+        <CloneOrInitModal
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onClone={(url, dest) =>
+            void runAction(async () => {
+              const summary = await gitApi.cloneRepository(url, dest);
+              const graph = await gitApi.getCommitGraph(summary.rootPath);
+              upsertRepositorySummary(summary);
+              setCommitsByRepo((p) => ({ ...p, [summary.rootPath]: graph }));
+              setActiveRepoPath(summary.rootPath);
+              recordRecentRepo(summary.rootPath);
+              setActiveModal(null);
+              showToast(`Cloned ${summary.name}`);
+            })
+          }
+          onInit={(path, defaultBranch) =>
+            void runAction(async () => {
+              const summary = await gitApi.initRepository(path, defaultBranch);
+              const graph = await gitApi.getCommitGraph(summary.rootPath);
+              upsertRepositorySummary(summary);
+              setCommitsByRepo((p) => ({ ...p, [summary.rootPath]: graph }));
+              setActiveRepoPath(summary.rootPath);
+              recordRecentRepo(summary.rootPath);
+              setActiveModal(null);
+              showToast(`Initialized ${summary.name}`);
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "branch" && activeRepo && (
+        <CreateBranchModal
+          initialStartPoint={activeModal.startPoint}
+          currentBranch={activeRepo.status.branch.head}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onCreate={(name, startPoint, checkout) =>
+            void runAction(async () => {
+              await gitApi.createBranch(
+                activeRepo.rootPath,
+                name,
+                startPoint,
+                checkout
+              );
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast(`Created branch ${name}`);
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "tag" && activeRepo && (
+        <CreateTagModal
+          initialTargetOid={activeModal.targetOid}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onCreate={(name, targetOid, message) =>
+            void runAction(async () => {
+              await gitApi.createTag(
+                activeRepo.rootPath,
+                name,
+                targetOid,
+                message
+              );
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast(`Created tag ${name}`);
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "stash" && activeRepo && (
+        <CreateStashModal
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onCreate={(message, includeUntracked, keepIndex) =>
+            void runAction(async () => {
+              await gitApi.createStash(
+                activeRepo.rootPath,
+                message,
+                includeUntracked,
+                keepIndex
+              );
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast("Saved changes to stash.");
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "pull" && activeRepo && (
+        <PullModal
+          repo={activeRepo}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onPull={(remote, branch, rebase) =>
+            void runAction(async () => {
+              await gitApi.pullRemote(
+                activeRepo.rootPath,
+                remote,
+                branch,
+                rebase
+              );
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast("Pulled latest commits.");
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "push" && activeRepo && (
+        <PushModal
+          repo={activeRepo}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onPush={(remote, branch, setUpstream, forceWithLease, pushTags) =>
+            void runAction(async () => {
+              await gitApi.pushRemote(
+                activeRepo.rootPath,
+                remote,
+                branch,
+                setUpstream,
+                forceWithLease,
+                pushTags
+              );
+              await refreshRepo(activeRepo.rootPath);
+              setActiveModal(null);
+              showToast("Pushed commits to remote.");
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "settings" && activeRepo && (
+        <RepoSettingsModal
+          repo={activeRepo}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onAddRemote={async (name, url) => {
+            await runAction(async () => {
+              await gitApi.addRemote(activeRepo.rootPath, name, url);
+              await refreshRepo(activeRepo.rootPath);
+              showToast(`Added remote ${name}`);
+            });
+          }}
+          onRemoveRemote={async (name) => {
+            await runAction(async () => {
+              await gitApi.removeRemote(activeRepo.rootPath, name);
+              await refreshRepo(activeRepo.rootPath);
+            });
+          }}
+          onSaveIdentity={async (name, email, global) => {
+            await runAction(async () => {
+              await gitApi.setGitIdentity(
+                activeRepo.rootPath,
+                name,
+                email,
+                global
+              );
+              showToast("Saved Git author identity.");
+            });
+          }}
+        />
+      )}
+
+      {activeModal?.kind === "palette" && (
+        <CommandPaletteModal
+          actions={paletteActions}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal?.kind === "conflict" && activeRepo && (
+        <ConflictResolverModal
+          details={activeModal.details}
+          isBusy={isBusy}
+          onClose={() => setActiveModal(null)}
+          onResolve={(filePath: string, resolution: ConflictResolution) =>
+            void runAction(async () => {
+              const next = await gitApi.resolveConflict(
+                activeRepo.rootPath,
+                filePath,
+                resolution
+              );
+              updateRepoStatus(activeRepo.rootPath, next);
+              setActiveModal(null);
+              showToast(`Resolved conflict in ${filePath}`);
+            })
+          }
+        />
+      )}
+
+      {activeModal?.kind === "blame" && (
+        <BlameModal
+          filePath={activeModal.filePath}
+          lines={activeModal.lines}
+          onClose={() => setActiveModal(null)}
+        />
       )}
     </div>
   );

@@ -8,6 +8,13 @@ export type FileChangeKind =
   | "untracked"
   | "conflicted";
 
+export type RepoOperationState =
+  | "normal"
+  | "merging"
+  | "rebasing"
+  | "cherryPicking"
+  | "reverting";
+
 export interface WorkingFileChange {
   path: string;
   originalPath: string | null;
@@ -27,6 +34,7 @@ export interface BranchHeadInfo {
 export interface RepoStatusSnapshot {
   repoPath: string;
   branch: BranchHeadInfo;
+  operationState: RepoOperationState;
   staged: WorkingFileChange[];
   unstaged: WorkingFileChange[];
   conflicted: WorkingFileChange[];
@@ -40,10 +48,37 @@ export interface BranchItem {
   shortOid: string;
 }
 
+export interface TagItem {
+  name: string;
+  shortOid: string;
+  message: string | null;
+  timestamp: number | null;
+}
+
+export interface RemoteItem {
+  name: string;
+  fetchUrl: string;
+  pushUrl: string;
+}
+
 export interface StashItem {
   index: number;
   reference: string;
   message: string;
+  timestamp: number;
+}
+
+export interface SubmoduleItem {
+  path: string;
+  shortOid: string;
+  status: string;
+}
+
+export interface WorktreeItem {
+  path: string;
+  headShortOid: string;
+  branch: string | null;
+  isDetached: boolean;
 }
 
 export interface RepositorySummary {
@@ -51,7 +86,11 @@ export interface RepositorySummary {
   name: string;
   status: RepoStatusSnapshot;
   branches: BranchItem[];
+  tags: TagItem[];
+  remotes: RemoteItem[];
   stashes: StashItem[];
+  submodules: SubmoduleItem[];
+  worktrees: WorktreeItem[];
 }
 
 export interface GitEnvironment {
@@ -59,6 +98,22 @@ export interface GitEnvironment {
   version: string;
   resolvedPathEnv: string;
   platform: string;
+}
+
+export interface GitIdentity {
+  userName: string;
+  userEmail: string;
+}
+
+export interface CommandLogEntry {
+  id: number;
+  timestampMs: number;
+  repoPath: string | null;
+  command: string;
+  durationMs: number;
+  exitCode: number | null;
+  success: boolean;
+  stderr: string;
 }
 
 export type DiffLineKind = "context" | "addition" | "deletion";
@@ -122,6 +177,72 @@ export interface CommitGraphRow {
   refs: CommitRefBadge[];
   graph: GraphNodeLayout;
 }
+
+export interface GraphQueryOptions {
+  limit?: number;
+  skip?: number;
+  branch?: string | null;
+  search?: string | null;
+  author?: string | null;
+  filePath?: string | null;
+}
+
+export interface CommitFileDelta {
+  path: string;
+  originalPath: string | null;
+  kind: FileChangeKind;
+}
+
+export interface CommitDetails {
+  oid: string;
+  shortOid: string;
+  parents: string[];
+  authorName: string;
+  authorEmail: string;
+  authorTimestamp: number;
+  committerName: string;
+  committerEmail: string;
+  committerTimestamp: number;
+  subject: string;
+  body: string;
+  files: CommitFileDelta[];
+}
+
+export interface BlameLine {
+  lineNumber: number;
+  oid: string;
+  shortOid: string;
+  authorName: string;
+  authorTimestamp: number;
+  summary: string;
+  content: string;
+}
+
+export interface ConflictChunk {
+  index: number;
+  startLine: number;
+  endLine: number;
+  oursLabel: string;
+  theirsLabel: string;
+  oursLines: string[];
+  theirsLines: string[];
+}
+
+export interface ConflictFileDetails {
+  filePath: string;
+  baseContent: string | null;
+  oursContent: string | null;
+  theirsContent: string | null;
+  workingContent: string;
+  chunks: ConflictChunk[];
+}
+
+export type ConflictResolution =
+  | { strategy: "ours" }
+  | { strategy: "theirs" }
+  | { strategy: "manual"; content: string };
+
+export type ResetMode = "soft" | "mixed" | "hard";
 
 export interface RepoChangedEvent {
   repoPath: string;

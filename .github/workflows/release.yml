@@ -61,14 +61,14 @@ jobs:
           # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: "SourceSpace ${{ github.ref_name }}"
+          releaseName: "Git Space ${{ github.ref_name }}"
           releaseBody: |
-            ## SourceSpace ${{ github.ref_name }}
+            ## Git Space ${{ github.ref_name }}
 
             ### Downloads
-            - **macOS (Apple Silicon & Intel Universal)**: `SourceSpace_*_universal.dmg`
-            - **Windows 10/11 (64-bit Recommended)**: `SourceSpace_*_x64-setup.exe`
-            - **Windows 10/11 (MSI Enterprise)**: `SourceSpace_*_x64_en-US.msi`
+            - **macOS (Apple Silicon & Intel Universal)**: `*.dmg`
+            - **Windows 10/11 (64-bit Recommended)**: `*-setup.exe`
+            - **Windows 10/11 (MSI Enterprise)**: `*.msi`
 
             > **Note:** Requires System Git installed on your machine (`git` on macOS or Git for Windows).
           releaseDraft: true

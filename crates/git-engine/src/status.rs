@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::GitResult;
@@ -13,6 +15,17 @@ pub enum FileChangeKind {
     TypeChanged,
     Untracked,
     Conflicted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RepoOperationState {
+    #[default]
+    Normal,
+    Merging,
+    Rebasing,
+    CherryPicking,
+    Reverting,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,9 +53,28 @@ pub struct BranchHeadInfo {
 pub struct RepoStatusSnapshot {
     pub repo_path: String,
     pub branch: BranchHeadInfo,
+    pub operation_state: RepoOperationState,
     pub staged: Vec<WorkingFileChange>,
     pub unstaged: Vec<WorkingFileChange>,
     pub conflicted: Vec<WorkingFileChange>,
+}
+
+/// Detect active multi-step Git operations (`merge`, `rebase`, `cherry-pick`, `revert`) from `.git`.
+pub fn detect_operation_state(git_dir: &Path) -> RepoOperationState {
+    if git_dir.join("rebase-merge").exists()
+        || git_dir.join("rebase-apply").exists()
+        || git_dir.join("REBASE_HEAD").exists()
+    {
+        RepoOperationState::Rebasing
+    } else if git_dir.join("MERGE_HEAD").exists() {
+        RepoOperationState::Merging
+    } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
+        RepoOperationState::CherryPicking
+    } else if git_dir.join("REVERT_HEAD").exists() {
+        RepoOperationState::Reverting
+    } else {
+        RepoOperationState::Normal
+    }
 }
 
 /// Parse NUL-delimited output from `git status --porcelain=v2 --branch --untracked-files=all -z`.
@@ -52,7 +84,7 @@ pub fn parse_porcelain_v2_z(repo_path: &str, raw: &[u8]) -> GitResult<RepoStatus
         ..Default::default()
     };
 
-    let mut entries = raw.split(|b| *b == 0).peekable();
+    let mut entries = raw.split(|b| *b == 0);
 
     while let Some(entry_bytes) = entries.next() {
         if entry_bytes.is_empty() {
@@ -201,6 +233,7 @@ mod tests {
         assert_eq!(parsed.branch.head, "main");
         assert_eq!(parsed.branch.ahead, 2);
         assert_eq!(parsed.branch.behind, 1);
+        assert_eq!(parsed.operation_state, RepoOperationState::Normal);
         assert_eq!(parsed.staged.len(), 2);
         assert_eq!(parsed.unstaged.len(), 2);
         assert_eq!(parsed.staged[1].path, "src/new_name.rs");

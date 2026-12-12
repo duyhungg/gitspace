@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SourceSpace",
-  "version": "0.1.0",
-  "identifier": "com.sourcespace.gitclient",
+  "productName": "Git Space",
+  "version": "0.2.0",
+  "identifier": "com.gitspace.client",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,11 +13,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "SourceSpace — Git Client",
-        "width": 1360,
-        "height": 860,
-        "minWidth": 980,
-        "minHeight": 640,
+        "title": "Git Space",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 660,
         "resizable": true
       }
     ],

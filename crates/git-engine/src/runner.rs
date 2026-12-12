@@ -1,7 +1,10 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
@@ -11,6 +14,21 @@ use crate::error::{GitError, GitResult};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const MAX_LOG_ENTRIES: usize = 150;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandLogEntry {
+    pub id: u64,
+    pub timestamp_ms: u64,
+    pub repo_path: Option<String>,
+    pub command: String,
+    pub duration_ms: u64,
+    pub exit_code: Option<i32>,
+    pub success: bool,
+    pub stderr: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct CommandOptions {
@@ -43,6 +61,13 @@ impl CommandOptions {
             ..Self::default()
         }
     }
+
+    pub fn network() -> Self {
+        Self {
+            timeout_secs: 300,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,19 +83,76 @@ impl GitOutput {
     }
 }
 
+#[derive(Debug, Default)]
+struct CommandHistoryState {
+    next_id: u64,
+    entries: VecDeque<CommandLogEntry>,
+}
+
 #[derive(Debug, Clone)]
 pub struct GitRunner {
     env: GitEnvironment,
+    history: Arc<Mutex<CommandHistoryState>>,
 }
 
 impl GitRunner {
     pub fn new() -> GitResult<Self> {
         let env = GitEnvironment::detect()?;
-        Ok(Self { env })
+        Ok(Self {
+            env,
+            history: Arc::new(Mutex::new(CommandHistoryState::default())),
+        })
     }
 
     pub fn environment(&self) -> &GitEnvironment {
         &self.env
+    }
+
+    pub fn command_history(&self) -> Vec<CommandLogEntry> {
+        if let Ok(guard) = self.history.lock() {
+            guard.entries.iter().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn clear_command_history(&self) {
+        if let Ok(mut guard) = self.history.lock() {
+            guard.entries.clear();
+        }
+    }
+
+    fn record_history(
+        &self,
+        repo_path: Option<&Path>,
+        command: String,
+        duration_ms: u64,
+        exit_code: Option<i32>,
+        success: bool,
+        stderr: String,
+    ) {
+        if let Ok(mut guard) = self.history.lock() {
+            guard.next_id += 1;
+            let id = guard.next_id;
+            let timestamp_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+
+            guard.entries.push_front(CommandLogEntry {
+                id,
+                timestamp_ms,
+                repo_path: repo_path.map(|p| p.display().to_string()),
+                command: format!("git {}", command),
+                duration_ms,
+                exit_code,
+                success,
+                stderr,
+            });
+            while guard.entries.len() > MAX_LOG_ENTRIES {
+                guard.entries.pop_back();
+            }
+        }
     }
 
     pub async fn exec<I, S>(
@@ -88,6 +170,7 @@ impl GitRunner {
             .map(|item| item.as_ref().to_string())
             .collect();
         let display_cmd = collected_args.join(" ");
+        let started = Instant::now();
 
         let mut cmd = Command::new(&self.env.git_path);
         // Prevent octal escaping of Unicode / Vietnamese paths across macOS and Windows.
@@ -127,21 +210,46 @@ impl GitRunner {
         }
 
         let wait_future = child.wait_with_output();
-        let output = timeout(Duration::from_secs(options.timeout_secs), wait_future)
-            .await
-            .map_err(|_| GitError::Timeout {
-                command: display_cmd.clone(),
-                seconds: options.timeout_secs,
-            })??;
+        let output = match timeout(Duration::from_secs(options.timeout_secs), wait_future).await {
+            Ok(res) => res?,
+            Err(_) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                self.record_history(
+                    repo_path,
+                    display_cmd.clone(),
+                    elapsed,
+                    None,
+                    false,
+                    format!("Timed out after {}s", options.timeout_secs),
+                );
+                return Err(GitError::Timeout {
+                    command: display_cmd,
+                    seconds: options.timeout_secs,
+                });
+            }
+        };
 
+        let elapsed = started.elapsed().as_millis() as u64;
         let code = output.status.code();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
         let is_allowed = code
             .map(|c| options.allowed_exit_codes.contains(&c))
             .unwrap_or(false);
+        let ok = output.status.success() || is_allowed;
 
-        if !output.status.success() && !is_allowed {
+        if !options.read_only || !ok {
+            self.record_history(
+                repo_path,
+                display_cmd.clone(),
+                elapsed,
+                code,
+                ok,
+                stderr.clone(),
+            );
+        }
+
+        if !ok {
             return Err(GitError::CommandFailed {
                 command: display_cmd,
                 code,
@@ -179,5 +287,23 @@ impl GitRunner {
 
         let canonical = std::fs::canonicalize(trimmed).unwrap_or_else(|_| PathBuf::from(trimmed));
         Ok(canonical)
+    }
+
+    /// Resolve the `.git` metadata directory (works for both standard repos and linked worktrees).
+    pub async fn resolve_git_dir(&self, repo_root: &Path) -> GitResult<PathBuf> {
+        let out = self
+            .exec(
+                Some(repo_root),
+                ["rev-parse", "--git-dir"],
+                CommandOptions::read_only(),
+            )
+            .await?;
+        let raw = out.stdout_lossy();
+        let p = Path::new(raw.trim());
+        if p.is_absolute() {
+            Ok(p.to_path_buf())
+        } else {
+            Ok(repo_root.join(p))
+        }
     }
 }

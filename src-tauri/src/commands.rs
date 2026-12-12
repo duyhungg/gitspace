@@ -3,18 +3,44 @@ use std::path::Path;
 use source_space_git_engine::diff::FileDiff;
 use source_space_git_engine::env::GitEnvironment;
 use source_space_git_engine::error::GitResult;
+use source_space_git_engine::inspect::{
+    BlameLine, CommitDetails, ConflictFileDetails, ConflictResolution,
+};
 use source_space_git_engine::log::CommitGraphRow;
+use source_space_git_engine::ops::{GitIdentity, GraphQueryOptions, ResetMode};
+use source_space_git_engine::runner::CommandLogEntry;
 use source_space_git_engine::status::RepoStatusSnapshot;
 use source_space_git_engine::RepositorySummary;
 use tauri::{AppHandle, State};
 
 use crate::state::AppState;
 
+// ============================================================================
+// Environment & Command Console Log
+// ============================================================================
+
 #[tauri::command]
 pub async fn get_git_environment(state: State<'_, AppState>) -> GitResult<GitEnvironment> {
     let engine = state.engine()?;
     Ok(engine.environment().clone())
 }
+
+#[tauri::command]
+pub async fn get_command_log(state: State<'_, AppState>) -> GitResult<Vec<CommandLogEntry>> {
+    let engine = state.engine()?;
+    Ok(engine.command_history())
+}
+
+#[tauri::command]
+pub async fn clear_command_log(state: State<'_, AppState>) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine.clear_command_history();
+    Ok(())
+}
+
+// ============================================================================
+// Workspace Lifecycle: Open, Init, Clone, Close & Identity
+// ============================================================================
 
 #[tauri::command]
 pub async fn open_repository(
@@ -24,7 +50,36 @@ pub async fn open_repository(
 ) -> GitResult<RepositorySummary> {
     let engine = state.engine()?;
     let summary = engine.open_repository(Path::new(&path)).await?;
-    // Start debounced file watcher in background for the canonical repo root
+    let _ = state.ensure_watching(&app, &summary.root_path);
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn init_repository(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    default_branch: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let summary = engine
+        .init_repository(Path::new(&path), &default_branch)
+        .await?;
+    let _ = state.ensure_watching(&app, &summary.root_path);
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn clone_repository(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    destination: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let summary = engine
+        .clone_repository(&url, Path::new(&destination))
+        .await?;
     let _ = state.ensure_watching(&app, &summary.root_path);
     Ok(summary)
 }
@@ -34,6 +89,33 @@ pub async fn close_repository(state: State<'_, AppState>, repo_path: String) -> 
     state.stop_watching(&repo_path);
     Ok(())
 }
+
+#[tauri::command]
+pub async fn get_git_identity(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<GitIdentity> {
+    let engine = state.engine()?;
+    engine.get_identity(Path::new(&repo_path)).await
+}
+
+#[tauri::command]
+pub async fn set_git_identity(
+    state: State<'_, AppState>,
+    repo_path: String,
+    user_name: String,
+    user_email: String,
+    global: bool,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine
+        .set_identity(Path::new(&repo_path), &user_name, &user_email, global)
+        .await
+}
+
+// ============================================================================
+// Status, Graph, Commit Details, Diff & Blame
+// ============================================================================
 
 #[tauri::command]
 pub async fn get_repo_status(
@@ -48,16 +130,34 @@ pub async fn get_repo_status(
 pub async fn get_commit_graph(
     state: State<'_, AppState>,
     repo_path: String,
-    limit: Option<usize>,
-    skip: Option<usize>,
+    query: Option<GraphQueryOptions>,
 ) -> GitResult<Vec<CommitGraphRow>> {
     let engine = state.engine()?;
     engine
-        .commit_graph(
-            Path::new(&repo_path),
-            limit.unwrap_or(250),
-            skip.unwrap_or(0),
-        )
+        .commit_graph(Path::new(&repo_path), query.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn get_commit_details(
+    state: State<'_, AppState>,
+    repo_path: String,
+    oid: String,
+) -> GitResult<CommitDetails> {
+    let engine = state.engine()?;
+    engine.commit_details(Path::new(&repo_path), &oid).await
+}
+
+#[tauri::command]
+pub async fn get_commit_file_diff(
+    state: State<'_, AppState>,
+    repo_path: String,
+    oid: String,
+    file_path: String,
+) -> GitResult<Option<FileDiff>> {
+    let engine = state.engine()?;
+    engine
+        .commit_file_diff(Path::new(&repo_path), &oid, &file_path)
         .await
 }
 
@@ -74,6 +174,20 @@ pub async fn get_file_diff(
         .file_diff(Path::new(&repo_path), &file_path, staged, untracked)
         .await
 }
+
+#[tauri::command]
+pub async fn get_file_blame(
+    state: State<'_, AppState>,
+    repo_path: String,
+    file_path: String,
+) -> GitResult<Vec<BlameLine>> {
+    let engine = state.engine()?;
+    engine.blame_file(Path::new(&repo_path), &file_path).await
+}
+
+// ============================================================================
+// Working Tree Mutations & Commit
+// ============================================================================
 
 #[tauri::command]
 pub async fn stage_files(
@@ -100,6 +214,21 @@ pub async fn unstage_files(
 }
 
 #[tauri::command]
+pub async fn discard_files(
+    state: State<'_, AppState>,
+    repo_path: String,
+    tracked_paths: Vec<String>,
+    untracked_paths: Vec<String>,
+) -> GitResult<RepoStatusSnapshot> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .discard_files(root, &tracked_paths, &untracked_paths)
+        .await?;
+    engine.status(root).await
+}
+
+#[tauri::command]
 pub async fn apply_hunk_or_lines(
     state: State<'_, AppState>,
     repo_path: String,
@@ -107,11 +236,19 @@ pub async fn apply_hunk_or_lines(
     hunk_index: usize,
     selected_lines: Option<Vec<usize>>,
     unstage: bool,
+    discard_worktree: Option<bool>,
 ) -> GitResult<RepoStatusSnapshot> {
     let engine = state.engine()?;
     let root = Path::new(&repo_path);
     engine
-        .apply_hunk_or_lines(root, &file_path, hunk_index, selected_lines, unstage)
+        .apply_hunk_or_lines(
+            root,
+            &file_path,
+            hunk_index,
+            selected_lines,
+            unstage,
+            discard_worktree.unwrap_or(false),
+        )
         .await?;
     engine.status(root).await
 }
@@ -122,9 +259,352 @@ pub async fn create_commit(
     repo_path: String,
     message: String,
     amend: bool,
+    signoff: Option<bool>,
 ) -> GitResult<String> {
     let engine = state.engine()?;
     engine
-        .create_commit(Path::new(&repo_path), &message, amend)
+        .create_commit(
+            Path::new(&repo_path),
+            &message,
+            amend,
+            signoff.unwrap_or(false),
+        )
         .await
+}
+
+// ============================================================================
+// Branches, Tags, Merge, Rebase, Cherry-Pick, Revert, Reset
+// ============================================================================
+
+#[tauri::command]
+pub async fn checkout_ref(
+    state: State<'_, AppState>,
+    repo_path: String,
+    target_ref: String,
+    is_remote_branch: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .checkout_ref(root, &target_ref, is_remote_branch)
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn create_branch(
+    state: State<'_, AppState>,
+    repo_path: String,
+    name: String,
+    start_point: Option<String>,
+    checkout: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .create_branch(root, &name, start_point.as_deref(), checkout)
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn delete_branch(
+    state: State<'_, AppState>,
+    repo_path: String,
+    name: String,
+    force: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.delete_branch(root, &name, force).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn rename_branch(
+    state: State<'_, AppState>,
+    repo_path: String,
+    old_name: String,
+    new_name: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.rename_branch(root, &old_name, &new_name).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn merge_branch(
+    state: State<'_, AppState>,
+    repo_path: String,
+    source_branch: String,
+    no_ff: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.merge_branch(root, &source_branch, no_ff).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn rebase_onto(
+    state: State<'_, AppState>,
+    repo_path: String,
+    upstream: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.rebase_onto(root, &upstream).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn cherry_pick_commit(
+    state: State<'_, AppState>,
+    repo_path: String,
+    oid: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.cherry_pick(root, &oid).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn revert_commit(
+    state: State<'_, AppState>,
+    repo_path: String,
+    oid: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.revert_commit(root, &oid).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn reset_to_commit(
+    state: State<'_, AppState>,
+    repo_path: String,
+    oid: String,
+    mode: ResetMode,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.reset_to_commit(root, &oid, mode).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn continue_or_abort_operation(
+    state: State<'_, AppState>,
+    repo_path: String,
+    abort: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.continue_or_abort_operation(root, abort).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn create_tag(
+    state: State<'_, AppState>,
+    repo_path: String,
+    name: String,
+    target_oid: Option<String>,
+    message: Option<String>,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .create_tag(root, &name, target_oid.as_deref(), message.as_deref())
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn delete_tag(
+    state: State<'_, AppState>,
+    repo_path: String,
+    name: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.delete_tag(root, &name).await?;
+    engine.open_repository(root).await
+}
+
+// ============================================================================
+// Remotes: Fetch, Pull, Push & Remote Management
+// ============================================================================
+
+#[tauri::command]
+pub async fn add_remote(
+    state: State<'_, AppState>,
+    repo_path: String,
+    name: String,
+    url: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.add_remote(root, &name, &url).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn remove_remote(
+    state: State<'_, AppState>,
+    repo_path: String,
+    name: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.remove_remote(root, &name).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn fetch_remote(
+    state: State<'_, AppState>,
+    repo_path: String,
+    remote: Option<String>,
+    prune: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.fetch(root, remote.as_deref(), prune).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn pull_remote(
+    state: State<'_, AppState>,
+    repo_path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+    rebase: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .pull(root, remote.as_deref(), branch.as_deref(), rebase)
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn push_remote(
+    state: State<'_, AppState>,
+    repo_path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+    set_upstream: bool,
+    force_with_lease: bool,
+    push_tags: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .push(
+            root,
+            remote.as_deref(),
+            branch.as_deref(),
+            set_upstream,
+            force_with_lease,
+            push_tags,
+        )
+        .await?;
+    engine.open_repository(root).await
+}
+
+// ============================================================================
+// Stashes, 3-Way Conflicts & Submodules
+// ============================================================================
+
+#[tauri::command]
+pub async fn create_stash(
+    state: State<'_, AppState>,
+    repo_path: String,
+    message: Option<String>,
+    include_untracked: bool,
+    keep_index: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine
+        .create_stash(root, message.as_deref(), include_untracked, keep_index)
+        .await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn get_stash_diff(
+    state: State<'_, AppState>,
+    repo_path: String,
+    stash_ref: String,
+) -> GitResult<Vec<FileDiff>> {
+    let engine = state.engine()?;
+    engine.stash_diff(Path::new(&repo_path), &stash_ref).await
+}
+
+#[tauri::command]
+pub async fn apply_stash(
+    state: State<'_, AppState>,
+    repo_path: String,
+    stash_ref: String,
+    pop: bool,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.apply_stash(root, &stash_ref, pop).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn drop_stash(
+    state: State<'_, AppState>,
+    repo_path: String,
+    stash_ref: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.drop_stash(root, &stash_ref).await?;
+    engine.open_repository(root).await
+}
+
+#[tauri::command]
+pub async fn get_conflict_details(
+    state: State<'_, AppState>,
+    repo_path: String,
+    file_path: String,
+) -> GitResult<ConflictFileDetails> {
+    let engine = state.engine()?;
+    engine
+        .conflict_details(Path::new(&repo_path), &file_path)
+        .await
+}
+
+#[tauri::command]
+pub async fn resolve_conflict(
+    state: State<'_, AppState>,
+    repo_path: String,
+    file_path: String,
+    resolution: ConflictResolution,
+) -> GitResult<RepoStatusSnapshot> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.resolve_conflict(root, &file_path, resolution).await?;
+    engine.status(root).await
+}
+
+#[tauri::command]
+pub async fn update_submodules(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<RepositorySummary> {
+    let engine = state.engine()?;
+    let root = Path::new(&repo_path);
+    engine.update_submodules(root).await?;
+    engine.open_repository(root).await
 }

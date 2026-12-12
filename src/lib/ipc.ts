@@ -2,32 +2,37 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
+  BlameLine,
+  CommandLogEntry,
+  CommitDetails,
   CommitGraphRow,
+  ConflictFileDetails,
+  ConflictResolution,
   FileDiff,
   GitEnvironment,
+  GitIdentity,
+  GraphQueryOptions,
   RepoChangedEvent,
   RepositorySummary,
   RepoStatusSnapshot,
+  ResetMode,
 } from "../types/git";
 
-/**
- * Browser-mode mock data so UI development (`npm run dev`) works smoothly
- * even outside the Tauri native runtime.
- */
 const DEMO_SUMMARY: RepositorySummary = {
   rootPath: "/Users/Apple/Documents/DuyHung/source-space",
-  name: "source-space (Browser Preview)",
+  name: "git-space (Browser Preview)",
   status: {
     repoPath: "/Users/Apple/Documents/DuyHung/source-space",
     branch: {
-      oid: "9f4b2c1",
+      oid: "9f4b2c1a0001",
       head: "main",
       isDetached: false,
       isUnborn: false,
       upstream: "origin/main",
       ahead: 2,
-      behind: 0,
+      behind: 1,
     },
+    operationState: "normal",
     staged: [
       {
         path: "crates/git-engine/src/runner.rs",
@@ -51,11 +56,24 @@ const DEMO_SUMMARY: RepositorySummary = {
   },
   branches: [
     { name: "main", isCurrent: true, isRemote: false, upstream: "origin/main", shortOid: "9f4b2c1" },
-    { name: "feature/hunk-staging", isCurrent: false, isRemote: false, upstream: null, shortOid: "7a1d0e8" },
+    { name: "feature/smart-layout", isCurrent: false, isRemote: false, upstream: null, shortOid: "7a1d0e8" },
+    { name: "feature/conflict-solver", isCurrent: false, isRemote: false, upstream: null, shortOid: "3e8a42c" },
     { name: "origin/main", isCurrent: false, isRemote: true, upstream: null, shortOid: "4c8e11b" },
+    { name: "origin/feature/smart-layout", isCurrent: false, isRemote: true, upstream: null, shortOid: "7a1d0e8" },
+  ],
+  tags: [
+    { name: "v0.2.0", shortOid: "9f4b2c1", message: "Full SmartGit + SourceTree feature set", timestamp: Math.floor(Date.now() / 1000) - 900 },
+    { name: "v0.1.0", shortOid: "1b0a99f", message: "Initial Rust + Tauri v2 release", timestamp: Math.floor(Date.now() / 1000) - 86400 },
+  ],
+  remotes: [
+    { name: "origin", fetchUrl: "https://github.com/duyhungg/gitspace.git", pushUrl: "https://github.com/duyhungg/gitspace.git" },
   ],
   stashes: [
-    { index: 0, reference: "stash@{0}", message: "WIP on main: spike Windows CREATE_NO_WINDOW flags" },
+    { index: 0, reference: "stash@{0}", message: "WIP on main: spike side-by-side diff virtualizer", timestamp: Math.floor(Date.now() / 1000) - 3600 },
+  ],
+  submodules: [],
+  worktrees: [
+    { path: "/Users/Apple/Documents/DuyHung/source-space", headShortOid: "9f4b2c1", branch: "main", isDetached: false },
   ],
 };
 
@@ -65,12 +83,13 @@ const DEMO_GRAPH: CommitGraphRow[] = [
     shortOid: "9f4b2c1",
     parents: ["4c8e11ba0002", "7a1d0e8a0003"],
     authorName: "Duy Hung",
-    authorEmail: "hung@sourcespace.dev",
+    authorEmail: "hung@gitspace.dev",
     authorTimestamp: Math.floor(Date.now() / 1000) - 900,
-    subject: "Merge branch 'feature/hunk-staging' into main",
+    subject: "Merge branch 'feature/smart-layout' into main",
     refs: [
       { name: "HEAD", kind: "head" },
       { name: "main", kind: "localBranch" },
+      { name: "v0.2.0", kind: "tag" },
     ],
     graph: {
       lane: 0,
@@ -88,10 +107,10 @@ const DEMO_GRAPH: CommitGraphRow[] = [
     shortOid: "7a1d0e8",
     parents: ["4c8e11ba0002"],
     authorName: "Duy Hung",
-    authorEmail: "hung@sourcespace.dev",
+    authorEmail: "hung@gitspace.dev",
     authorTimestamp: Math.floor(Date.now() / 1000) - 3600,
-    subject: "feat(diff): implement interactive line & hunk patch builder",
-    refs: [{ name: "feature/hunk-staging", kind: "localBranch" }],
+    subject: "feat(ui): add SmartGit All-in-One Standard layout & Side-by-Side Diff",
+    refs: [{ name: "feature/smart-layout", kind: "localBranch" }],
     graph: {
       lane: 1,
       colorIndex: 1,
@@ -108,7 +127,7 @@ const DEMO_GRAPH: CommitGraphRow[] = [
     shortOid: "4c8e11b",
     parents: ["1b0a99fa0004"],
     authorName: "Duy Hung",
-    authorEmail: "hung@sourcespace.dev",
+    authorEmail: "hung@gitspace.dev",
     authorTimestamp: Math.floor(Date.now() / 1000) - 10800,
     subject: "feat(queue): serialize mutating git commands per repository",
     refs: [{ name: "origin/main", kind: "remoteBranch" }],
@@ -125,7 +144,7 @@ const DEMO_GRAPH: CommitGraphRow[] = [
     shortOid: "1b0a99f",
     parents: [],
     authorName: "Duy Hung",
-    authorEmail: "hung@sourcespace.dev",
+    authorEmail: "hung@gitspace.dev",
     authorTimestamp: Math.floor(Date.now() / 1000) - 86400,
     subject: "chore: initialize cross-platform Rust + Tauri v2 workspace",
     refs: [{ name: "v0.1.0", kind: "tag" }],
@@ -158,9 +177,9 @@ const DEMO_DIFF: FileDiff = {
       newLines: 8,
       lines: [
         { index: 0, kind: "context", oldLineno: 14, newLineno: 14, content: "    let hunk = file.hunks.get(hunk_index)?;", hasNewline: true },
-        { index: 1, kind: "deletion", oldLineno: 15, newLineno: null, content: "    let apply_flags = [\"--cached\"];", hasNewline: true },
+        { index: 1, kind: "deletion", oldLineno: 15, newLineno: null, content: '    let apply_flags = ["--cached"];', hasNewline: true },
         { index: 2, kind: "addition", oldLineno: null, newLineno: 15, content: "    // Use --unidiff-zero so single-line patches apply cleanly", hasNewline: true },
-        { index: 3, kind: "addition", oldLineno: null, newLineno: 16, content: "    let apply_flags = [\"--cached\", \"--unidiff-zero\"];", hasNewline: true },
+        { index: 3, kind: "addition", oldLineno: null, newLineno: 16, content: '    let apply_flags = ["--cached", "--unidiff-zero"];', hasNewline: true },
         { index: 4, kind: "context", oldLineno: 16, newLineno: 17, content: "    Ok(patch)", hasNewline: true },
       ],
     },
@@ -175,20 +194,22 @@ function formatError(err: unknown): string {
   return String(err);
 }
 
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw new Error(formatError(err));
+  }
+}
+
 export const gitApi = {
   isNative(): boolean {
     return isTauri();
   },
 
-  async pickRepositoryDirectory(): Promise<string | null> {
-    if (!isTauri()) {
-      return DEMO_SUMMARY.rootPath;
-    }
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: "Select a Git Repository",
-    });
+  async pickDirectory(title = "Select Folder"): Promise<string | null> {
+    if (!isTauri()) return DEMO_SUMMARY.rootPath;
+    const selected = await open({ directory: true, multiple: false, title });
     return typeof selected === "string" ? selected : null;
   },
 
@@ -201,49 +222,113 @@ export const gitApi = {
         platform: "macos-preview",
       };
     }
-    try {
-      return await invoke<GitEnvironment>("get_git_environment");
-    } catch (err) {
-      throw new Error(formatError(err));
+    return call<GitEnvironment>("get_git_environment");
+  },
+
+  async getCommandLog(): Promise<CommandLogEntry[]> {
+    if (!isTauri()) {
+      return [
+        {
+          id: 1,
+          timestampMs: Date.now() - 2500,
+          repoPath: DEMO_SUMMARY.rootPath,
+          command: "git status --porcelain=v2 --branch --untracked-files=all -z",
+          durationMs: 14,
+          exitCode: 0,
+          success: true,
+          stderr: "",
+        },
+      ];
     }
+    return call<CommandLogEntry[]>("get_command_log");
+  },
+
+  async clearCommandLog(): Promise<void> {
+    if (!isTauri()) return;
+    await call("clear_command_log");
   },
 
   async openRepository(path: string): Promise<RepositorySummary> {
-    if (!isTauri()) {
-      return structuredClone(DEMO_SUMMARY);
-    }
-    try {
-      return await invoke<RepositorySummary>("open_repository", { path });
-    } catch (err) {
-      throw new Error(formatError(err));
-    }
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("open_repository", { path });
+  },
+
+  async initRepository(path: string, defaultBranch: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("init_repository", { path, defaultBranch });
+  },
+
+  async cloneRepository(url: string, destination: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("clone_repository", { url, destination });
   },
 
   async closeRepository(repoPath: string): Promise<void> {
     if (!isTauri()) return;
-    await invoke("close_repository", { repoPath });
+    await call("close_repository", { repoPath });
+  },
+
+  async getGitIdentity(repoPath: string): Promise<GitIdentity> {
+    if (!isTauri()) return { userName: "Duy Hung", userEmail: "hung@gitspace.dev" };
+    return call<GitIdentity>("get_git_identity", { repoPath });
+  },
+
+  async setGitIdentity(
+    repoPath: string,
+    userName: string,
+    userEmail: string,
+    global: boolean
+  ): Promise<void> {
+    if (!isTauri()) return;
+    await call("set_git_identity", { repoPath, userName, userEmail, global });
   },
 
   async getRepoStatus(repoPath: string): Promise<RepoStatusSnapshot> {
-    if (!isTauri()) {
-      return structuredClone(DEMO_SUMMARY.status);
-    }
-    try {
-      return await invoke<RepoStatusSnapshot>("get_repo_status", { repoPath });
-    } catch (err) {
-      throw new Error(formatError(err));
-    }
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY.status);
+    return call<RepoStatusSnapshot>("get_repo_status", { repoPath });
   },
 
-  async getCommitGraph(repoPath: string, limit = 250, skip = 0): Promise<CommitGraphRow[]> {
+  async getCommitGraph(
+    repoPath: string,
+    query?: GraphQueryOptions
+  ): Promise<CommitGraphRow[]> {
+    if (!isTauri()) return structuredClone(DEMO_GRAPH);
+    return call<CommitGraphRow[]>("get_commit_graph", { repoPath, query });
+  },
+
+  async getCommitDetails(repoPath: string, oid: string): Promise<CommitDetails> {
     if (!isTauri()) {
-      return structuredClone(DEMO_GRAPH);
+      const row = DEMO_GRAPH.find((c) => c.oid === oid) ?? DEMO_GRAPH[0];
+      return {
+        oid: row.oid,
+        shortOid: row.shortOid,
+        parents: row.parents,
+        authorName: row.authorName,
+        authorEmail: row.authorEmail,
+        authorTimestamp: row.authorTimestamp,
+        committerName: row.authorName,
+        committerEmail: row.authorEmail,
+        committerTimestamp: row.authorTimestamp,
+        subject: row.subject,
+        body: "Signed-off-by: Duy Hung <hung@gitspace.dev>",
+        files: [
+          { path: "crates/git-engine/src/diff.rs", originalPath: null, kind: "modified" },
+          { path: "src/App.tsx", originalPath: null, kind: "modified" },
+        ],
+      };
     }
-    try {
-      return await invoke<CommitGraphRow[]>("get_commit_graph", { repoPath, limit, skip });
-    } catch (err) {
-      throw new Error(formatError(err));
+    return call<CommitDetails>("get_commit_details", { repoPath, oid });
+  },
+
+  async getCommitFileDiff(
+    repoPath: string,
+    oid: string,
+    filePath: string
+  ): Promise<FileDiff | null> {
+    if (!isTauri()) {
+      return { ...structuredClone(DEMO_DIFF), oldPath: filePath, newPath: filePath };
     }
+    return call<FileDiff | null>("get_commit_file_diff", { repoPath, oid, filePath });
   },
 
   async getFileDiff(
@@ -255,38 +340,61 @@ export const gitApi = {
     if (!isTauri()) {
       return { ...structuredClone(DEMO_DIFF), oldPath: filePath, newPath: filePath };
     }
-    try {
-      return await invoke<FileDiff | null>("get_file_diff", {
-        repoPath,
-        filePath,
-        staged,
-        untracked,
-      });
-    } catch (err) {
-      throw new Error(formatError(err));
+    return call<FileDiff | null>("get_file_diff", {
+      repoPath,
+      filePath,
+      staged,
+      untracked,
+    });
+  },
+
+  async getFileBlame(repoPath: string, filePath: string): Promise<BlameLine[]> {
+    if (!isTauri()) {
+      return [
+        {
+          lineNumber: 1,
+          oid: "9f4b2c1a0001",
+          shortOid: "9f4b2c1",
+          authorName: "Duy Hung",
+          authorTimestamp: Math.floor(Date.now() / 1000) - 3600,
+          summary: "feat(diff): interactive line staging",
+          content: `// ${filePath}`,
+        },
+        {
+          lineNumber: 2,
+          oid: "4c8e11ba0002",
+          shortOid: "4c8e11b",
+          authorName: "Duy Hung",
+          authorTimestamp: Math.floor(Date.now() / 1000) - 10800,
+          summary: "feat(queue): per-repo mutex lock",
+          content: "pub fn build_partial_hunk_patch() -> GitResult<String> {",
+        },
+      ];
     }
+    return call<BlameLine[]>("get_file_blame", { repoPath, filePath });
   },
 
   async stageFiles(repoPath: string, paths: string[]): Promise<RepoStatusSnapshot> {
-    if (!isTauri()) {
-      return structuredClone(DEMO_SUMMARY.status);
-    }
-    try {
-      return await invoke<RepoStatusSnapshot>("stage_files", { repoPath, paths });
-    } catch (err) {
-      throw new Error(formatError(err));
-    }
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY.status);
+    return call<RepoStatusSnapshot>("stage_files", { repoPath, paths });
   },
 
   async unstageFiles(repoPath: string, paths: string[]): Promise<RepoStatusSnapshot> {
-    if (!isTauri()) {
-      return structuredClone(DEMO_SUMMARY.status);
-    }
-    try {
-      return await invoke<RepoStatusSnapshot>("unstage_files", { repoPath, paths });
-    } catch (err) {
-      throw new Error(formatError(err));
-    }
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY.status);
+    return call<RepoStatusSnapshot>("unstage_files", { repoPath, paths });
+  },
+
+  async discardFiles(
+    repoPath: string,
+    trackedPaths: string[],
+    untrackedPaths: string[]
+  ): Promise<RepoStatusSnapshot> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY.status);
+    return call<RepoStatusSnapshot>("discard_files", {
+      repoPath,
+      trackedPaths,
+      untrackedPaths,
+    });
   },
 
   async applyHunkOrLines(
@@ -294,39 +402,266 @@ export const gitApi = {
     filePath: string,
     hunkIndex: number,
     selectedLines: number[] | null,
-    unstage: boolean
+    unstage: boolean,
+    discardWorktree = false
   ): Promise<RepoStatusSnapshot> {
-    if (!isTauri()) {
-      return structuredClone(DEMO_SUMMARY.status);
-    }
-    try {
-      return await invoke<RepoStatusSnapshot>("apply_hunk_or_lines", {
-        repoPath,
-        filePath,
-        hunkIndex,
-        selectedLines,
-        unstage,
-      });
-    } catch (err) {
-      throw new Error(formatError(err));
-    }
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY.status);
+    return call<RepoStatusSnapshot>("apply_hunk_or_lines", {
+      repoPath,
+      filePath,
+      hunkIndex,
+      selectedLines,
+      unstage,
+      discardWorktree,
+    });
   },
 
-  async createCommit(repoPath: string, message: string, amend: boolean): Promise<string> {
+  async createCommit(
+    repoPath: string,
+    message: string,
+    amend: boolean,
+    signoff = false
+  ): Promise<string> {
+    if (!isTauri()) return "9f4b2c1";
+    return call<string>("create_commit", { repoPath, message, amend, signoff });
+  },
+
+  async checkoutRef(
+    repoPath: string,
+    targetRef: string,
+    isRemoteBranch: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("checkout_ref", {
+      repoPath,
+      targetRef,
+      isRemoteBranch,
+    });
+  },
+
+  async createBranch(
+    repoPath: string,
+    name: string,
+    startPoint: string | null,
+    checkout: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("create_branch", {
+      repoPath,
+      name,
+      startPoint,
+      checkout,
+    });
+  },
+
+  async deleteBranch(
+    repoPath: string,
+    name: string,
+    force: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("delete_branch", { repoPath, name, force });
+  },
+
+  async renameBranch(
+    repoPath: string,
+    oldName: string,
+    newName: string
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("rename_branch", { repoPath, oldName, newName });
+  },
+
+  async mergeBranch(
+    repoPath: string,
+    sourceBranch: string,
+    noFf: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("merge_branch", { repoPath, sourceBranch, noFf });
+  },
+
+  async rebaseOnto(repoPath: string, upstream: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("rebase_onto", { repoPath, upstream });
+  },
+
+  async cherryPickCommit(repoPath: string, oid: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("cherry_pick_commit", { repoPath, oid });
+  },
+
+  async revertCommit(repoPath: string, oid: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("revert_commit", { repoPath, oid });
+  },
+
+  async resetToCommit(
+    repoPath: string,
+    oid: string,
+    mode: ResetMode
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("reset_to_commit", { repoPath, oid, mode });
+  },
+
+  async continueOrAbortOperation(
+    repoPath: string,
+    abort: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("continue_or_abort_operation", { repoPath, abort });
+  },
+
+  async createTag(
+    repoPath: string,
+    name: string,
+    targetOid: string | null,
+    message: string | null
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("create_tag", { repoPath, name, targetOid, message });
+  },
+
+  async deleteTag(repoPath: string, name: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("delete_tag", { repoPath, name });
+  },
+
+  async addRemote(
+    repoPath: string,
+    name: string,
+    url: string
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("add_remote", { repoPath, name, url });
+  },
+
+  async removeRemote(repoPath: string, name: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("remove_remote", { repoPath, name });
+  },
+
+  async fetchRemote(
+    repoPath: string,
+    remote: string | null,
+    prune: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("fetch_remote", { repoPath, remote, prune });
+  },
+
+  async pullRemote(
+    repoPath: string,
+    remote: string | null,
+    branch: string | null,
+    rebase: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("pull_remote", { repoPath, remote, branch, rebase });
+  },
+
+  async pushRemote(
+    repoPath: string,
+    remote: string | null,
+    branch: string | null,
+    setUpstream: boolean,
+    forceWithLease: boolean,
+    pushTags: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("push_remote", {
+      repoPath,
+      remote,
+      branch,
+      setUpstream,
+      forceWithLease,
+      pushTags,
+    });
+  },
+
+  async createStash(
+    repoPath: string,
+    message: string | null,
+    includeUntracked: boolean,
+    keepIndex: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("create_stash", {
+      repoPath,
+      message,
+      includeUntracked,
+      keepIndex,
+    });
+  },
+
+  async getStashDiff(repoPath: string, stashRef: string): Promise<FileDiff[]> {
+    if (!isTauri()) return [structuredClone(DEMO_DIFF)];
+    return call<FileDiff[]>("get_stash_diff", { repoPath, stashRef });
+  },
+
+  async applyStash(
+    repoPath: string,
+    stashRef: string,
+    pop: boolean
+  ): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("apply_stash", { repoPath, stashRef, pop });
+  },
+
+  async dropStash(repoPath: string, stashRef: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("drop_stash", { repoPath, stashRef });
+  },
+
+  async getConflictDetails(
+    repoPath: string,
+    filePath: string
+  ): Promise<ConflictFileDetails> {
     if (!isTauri()) {
-      return "demo123";
+      return {
+        filePath,
+        baseContent: 'fn greet() {\n    println!("Hello");\n}\n',
+        oursContent: 'fn greet() {\n    println!("Hello from main");\n}\n',
+        theirsContent: 'fn greet() {\n    println!("Hello from feature");\n}\n',
+        workingContent:
+          'fn greet() {\n<<<<<<< HEAD\n    println!("Hello from main");\n=======\n    println!("Hello from feature");\n>>>>>>> feature\n}\n',
+        chunks: [
+          {
+            index: 0,
+            startLine: 2,
+            endLine: 6,
+            oursLabel: "HEAD",
+            theirsLabel: "feature",
+            oursLines: ['    println!("Hello from main");'],
+            theirsLines: ['    println!("Hello from feature");'],
+          },
+        ],
+      };
     }
-    try {
-      return await invoke<string>("create_commit", { repoPath, message, amend });
-    } catch (err) {
-      throw new Error(formatError(err));
-    }
+    return call<ConflictFileDetails>("get_conflict_details", { repoPath, filePath });
+  },
+
+  async resolveConflict(
+    repoPath: string,
+    filePath: string,
+    resolution: ConflictResolution
+  ): Promise<RepoStatusSnapshot> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY.status);
+    return call<RepoStatusSnapshot>("resolve_conflict", {
+      repoPath,
+      filePath,
+      resolution,
+    });
+  },
+
+  async updateSubmodules(repoPath: string): Promise<RepositorySummary> {
+    if (!isTauri()) return structuredClone(DEMO_SUMMARY);
+    return call<RepositorySummary>("update_submodules", { repoPath });
   },
 
   async onRepoChanged(handler: (evt: RepoChangedEvent) => void): Promise<UnlistenFn> {
-    if (!isTauri()) {
-      return () => {};
-    }
+    if (!isTauri()) return () => {};
     return listen<RepoChangedEvent>("repo://changed", (event) => {
       handler(event.payload);
     });
