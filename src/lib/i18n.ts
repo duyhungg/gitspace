@@ -3,7 +3,7 @@ import React, { createContext, useContext, useState } from "react";
 export type AppLocale = "vi" | "en";
 export type AppTheme = "dark" | "light";
 
-export const APP_VERSION = "1.4.0";
+export const APP_VERSION = "1.5.0";
 
 export interface UiCopy {
   open: string;

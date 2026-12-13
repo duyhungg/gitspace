@@ -90,11 +90,49 @@ import type {
 } from "./types/git";
 
 const STORAGE_RECENT_REPOS = "gitspace.recentRepos";
+const STORAGE_SESSION = "gitspace.session.v1";
 const STORAGE_VIEW_MODE = "gitspace.viewMode";
 const STORAGE_DIFF_MODE = "gitspace.diffMode";
 const STORAGE_SIDEBAR_WIDTH = "gitspace.sidebarWidth";
 const STORAGE_SMART_SPLIT = "gitspace.smartSplitPct";
 const GRAPH_PAGE_SIZE = 300;
+
+interface SavedWorkspaceSession {
+  openPaths: string[];
+  activePath: string | null;
+}
+
+function loadSavedSession(): SavedWorkspaceSession {
+  try {
+    const raw = localStorage.getItem(STORAGE_SESSION);
+    if (!raw) return { openPaths: [], activePath: null };
+    const parsed = JSON.parse(raw) as Partial<SavedWorkspaceSession>;
+    const openPaths = Array.isArray(parsed.openPaths)
+      ? Array.from(
+          new Set(
+            parsed.openPaths.filter(
+              (x): x is string => typeof x === "string" && x.trim().length > 0
+            )
+          )
+        ).slice(0, 12)
+      : [];
+    const activePath =
+      typeof parsed.activePath === "string" && openPaths.includes(parsed.activePath)
+        ? parsed.activePath
+        : openPaths[0] ?? null;
+    return { openPaths, activePath };
+  } catch {
+    return { openPaths: [], activePath: null };
+  }
+}
+
+function saveWorkspaceSession(session: SavedWorkspaceSession) {
+  try {
+    localStorage.setItem(STORAGE_SESSION, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadRecentRepos(): string[] {
   try {
@@ -147,6 +185,10 @@ export const App: React.FC = () => {
     loadRecentRepos()
   );
   const [activeRepoPath, setActiveRepoPath] = useState<string | null>(null);
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(
+    () => gitApi.isNative() && loadSavedSession().openPaths.length > 0
+  );
+  const sessionHydratedRef = useRef(false);
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem(STORAGE_SIDEBAR_WIDTH));
@@ -386,19 +428,15 @@ export const App: React.FC = () => {
     [updateRepoStatus]
   );
 
-  // Startup initialization + background GitHub Release update check
+  // Startup initialization: active-tab-first session restore + background update check
   useEffect(() => {
     void (async () => {
       try {
-        const env = await gitApi.getGitEnvironment();
-        setGitEnv(env);
-        void gitApi
-          .checkLatestUpdate(APP_VERSION, env.platform)
-          .then((upd) => {
-            if (upd) setUpdateInfo(upd);
-          });
+        const envPromise = gitApi.getGitEnvironment();
 
         if (!gitApi.isNative()) {
+          const env = await envPromise;
+          setGitEnv(env);
           const demo = await gitApi.openRepository(
             "/Users/Apple/Documents/DuyHung/source-space"
           );
@@ -406,12 +444,132 @@ export const App: React.FC = () => {
           setRepositories([demo]);
           setActiveRepoPath(demo.rootPath);
           setCommitsByRepo({ [demo.rootPath]: graph });
+          sessionHydratedRef.current = true;
+          return;
         }
+
+        const saved = loadSavedSession();
+        if (saved.openPaths.length > 0) {
+          const orderedCandidates = saved.activePath
+            ? [
+                saved.activePath,
+                ...saved.openPaths.filter((p) => p !== saved.activePath),
+              ]
+            : saved.openPaths;
+
+          let primarySummary: RepositorySummary | null = null;
+          let primaryGraph: CommitGraphRow[] = [];
+          let triedPath: string | null = null;
+
+          // 1. Fast interactive startup: load ONLY the last active tab + its commit graph first
+          for (const candidate of orderedCandidates) {
+            try {
+              const [summary, graph] = await Promise.all([
+                gitApi.openRepository(candidate),
+                gitApi.getCommitGraph(candidate, { limit: GRAPH_PAGE_SIZE }),
+              ]);
+              primarySummary = summary;
+              primaryGraph = graph;
+              triedPath = candidate;
+              break;
+            } catch {
+              // Skip deleted/moved repo directory silently on startup
+            }
+          }
+
+          if (primarySummary) {
+            const activeRoot = primarySummary.rootPath;
+            lastFullRefreshAtRef.current[activeRoot] = Date.now();
+            setRepositories([primarySummary]);
+            setCommitsByRepo({ [activeRoot]: primaryGraph });
+            setGraphLimitByRepo({ [activeRoot]: GRAPH_PAGE_SIZE });
+            setActiveRepoPath(activeRoot);
+            setIsRestoringSession(false);
+
+            // 2. Hydrate remaining background tabs without blocking startup or loading their graphs yet
+            const remainingPaths = saved.openPaths.filter(
+              (p) => p !== triedPath && p !== activeRoot
+            );
+            if (remainingPaths.length > 0) {
+              const settled = await Promise.allSettled(
+                remainingPaths.map((p) => gitApi.openRepository(p))
+              );
+              const bgSummaries = settled
+                .filter(
+                  (r): r is PromiseFulfilledResult<RepositorySummary> =>
+                    r.status === "fulfilled"
+                )
+                .map((r) => r.value);
+
+              if (bgSummaries.length > 0) {
+                const orderMap = new Map(
+                  saved.openPaths.map((p, idx) => [p, idx])
+                );
+                setRepositories((prev) => {
+                  const byRoot = new Map<string, RepositorySummary>();
+                  for (const item of [...prev, ...bgSummaries]) {
+                    byRoot.set(item.rootPath, item);
+                  }
+                  return Array.from(byRoot.values()).sort(
+                    (a, b) =>
+                      (orderMap.get(a.rootPath) ?? 999) -
+                      (orderMap.get(b.rootPath) ?? 999)
+                  );
+                });
+              }
+            }
+          } else {
+            setIsRestoringSession(false);
+          }
+        } else {
+          setIsRestoringSession(false);
+        }
+
+        sessionHydratedRef.current = true;
+
+        const env = await envPromise;
+        setGitEnv(env);
+        void gitApi
+          .checkLatestUpdate(APP_VERSION, env.platform)
+          .then((upd) => {
+            if (upd) setUpdateInfo(upd);
+          });
       } catch (err) {
+        setIsRestoringSession(false);
+        sessionHydratedRef.current = true;
         setErrorBanner(err instanceof Error ? err.message : String(err));
       }
     })();
   }, []);
+
+  // Persist open repository tabs & active tab whenever they change after startup hydration
+  useEffect(() => {
+    if (!sessionHydratedRef.current || !gitApi.isNative()) return;
+    saveWorkspaceSession({
+      openPaths: repositories.map((r) => r.rootPath),
+      activePath: activeRepoPath,
+    });
+  }, [repositories, activeRepoPath]);
+
+  // Lazy-load commit graph the first time a background-restored tab becomes active
+  useEffect(() => {
+    if (!activeRepoPath || commitsByRepo[activeRepoPath] !== undefined) return;
+    let cancelled = false;
+    void gitApi
+      .getCommitGraph(activeRepoPath, { limit: GRAPH_PAGE_SIZE })
+      .then((graph) => {
+        if (cancelled) return;
+        setCommitsByRepo((prev) => ({ ...prev, [activeRepoPath]: graph }));
+        setGraphLimitByRepo((prev) => ({
+          ...prev,
+          [activeRepoPath]: prev[activeRepoPath] ?? GRAPH_PAGE_SIZE,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRepoPath, commitsByRepo]);
 
   // Drag-resizable Sidebar handler
   useEffect(() => {
@@ -995,6 +1153,11 @@ export const App: React.FC = () => {
       )}
 
       {!activeRepo ? (
+        isRestoringSession ? (
+          <div style={{ flex: 1, minHeight: 0 }}>
+            <SkeletonDetail cards={4} />
+          </div>
+        ) : (
         <div className="empty-state" style={{ flex: 1 }}>
           <FolderGit2 size={46} color="var(--accent)" />
           <div
@@ -1076,6 +1239,7 @@ export const App: React.FC = () => {
             </div>
           )}
         </div>
+        )
       ) : (
         <div
           style={{
