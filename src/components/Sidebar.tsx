@@ -91,7 +91,7 @@ interface SidebarProps {
   onUpdateSubmodules: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   repo,
   viewMode,
   selectedStashRef,
@@ -824,4 +824,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
     </aside>
   );
-};
+});

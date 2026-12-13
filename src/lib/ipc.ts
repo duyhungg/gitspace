@@ -793,6 +793,7 @@ export const gitApi = {
         oldPath: filePath,
         newPath: filePath,
         isBinary: false,
+        headerLines: [],
         hunks: [],
       };
     }

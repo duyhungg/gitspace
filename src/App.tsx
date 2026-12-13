@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FolderGit2, FolderOpen, GitFork } from "lucide-react";
 import {
   BranchNoteModal,
@@ -12,17 +12,10 @@ import {
   RepoSettingsModal,
   type PaletteAction,
 } from "./components/ActionModals";
-import { BlameModal } from "./components/BlameModal";
 import { CommitGraphCanvas } from "./components/CommitGraphCanvas";
-import { CompareRefsModal } from "./components/CompareRefsModal";
-import { ConflictResolverModal } from "./components/ConflictResolverModal";
 import { DiffViewer, type DiffDisplayMode } from "./components/DiffViewer";
 import { GitConsoleDrawer } from "./components/GitConsoleDrawer";
-import { GitFlowModal } from "./components/GitFlowModal";
-import { InteractiveRebaseModal } from "./components/InteractiveRebaseModal";
-import { PipelinesPane } from "./components/PipelinesPane";
-import { PullRequestsPane } from "./components/PullRequestsPane";
-import { ReflogModal } from "./components/ReflogModal";
+import { SkeletonDetail } from "./components/LoadingSkeleton";
 import { Sidebar } from "./components/Sidebar";
 import { StashInspectorPane } from "./components/StashInspectorPane";
 import {
@@ -35,9 +28,48 @@ import {
   WorkingCopyPane,
   type SelectedDiffTarget,
 } from "./components/WorkingCopyPane";
-import { WorktreeLfsModal } from "./components/WorktreeLfsModal";
 import { APP_VERSION, usePreferences } from "./lib/i18n";
 import { gitApi } from "./lib/ipc";
+
+const BlameModal = React.lazy(() =>
+  import("./components/BlameModal").then((m) => ({ default: m.BlameModal }))
+);
+const CompareRefsModal = React.lazy(() =>
+  import("./components/CompareRefsModal").then((m) => ({
+    default: m.CompareRefsModal,
+  }))
+);
+const ConflictResolverModal = React.lazy(() =>
+  import("./components/ConflictResolverModal").then((m) => ({
+    default: m.ConflictResolverModal,
+  }))
+);
+const GitFlowModal = React.lazy(() =>
+  import("./components/GitFlowModal").then((m) => ({ default: m.GitFlowModal }))
+);
+const InteractiveRebaseModal = React.lazy(() =>
+  import("./components/InteractiveRebaseModal").then((m) => ({
+    default: m.InteractiveRebaseModal,
+  }))
+);
+const PipelinesPane = React.lazy(() =>
+  import("./components/PipelinesPane").then((m) => ({
+    default: m.PipelinesPane,
+  }))
+);
+const PullRequestsPane = React.lazy(() =>
+  import("./components/PullRequestsPane").then((m) => ({
+    default: m.PullRequestsPane,
+  }))
+);
+const ReflogModal = React.lazy(() =>
+  import("./components/ReflogModal").then((m) => ({ default: m.ReflogModal }))
+);
+const WorktreeLfsModal = React.lazy(() =>
+  import("./components/WorktreeLfsModal").then((m) => ({
+    default: m.WorktreeLfsModal,
+  }))
+);
 import type {
   AppUpdateInfo,
   BlameLine,
@@ -295,12 +327,17 @@ export const App: React.FC = () => {
     []
   );
 
+  const inFlightRefreshRef = useRef<Record<string, boolean>>({});
+  const lastFullRefreshAtRef = useRef<Record<string, number>>({});
+
   const refreshRepo = useCallback(
     async (
       repoPath: string,
       customQuery?: GraphQueryOptions,
       customLimit?: number
     ) => {
+      if (inFlightRefreshRef.current[repoPath]) return;
+      inFlightRefreshRef.current[repoPath] = true;
       try {
         const limit =
           customLimit ?? graphLimitByRepo[repoPath] ?? GRAPH_PAGE_SIZE;
@@ -312,6 +349,7 @@ export const App: React.FC = () => {
           gitApi.openRepository(repoPath),
           gitApi.getCommitGraph(repoPath, q),
         ]);
+        lastFullRefreshAtRef.current[repoPath] = Date.now();
         upsertRepositorySummary(summary);
         setCommitsByRepo((prev) => ({ ...prev, [summary.rootPath]: graph }));
         recordRecentRepo(summary.rootPath);
@@ -320,6 +358,8 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         setErrorBanner(err instanceof Error ? err.message : String(err));
+      } finally {
+        inFlightRefreshRef.current[repoPath] = false;
       }
     },
     [
@@ -329,7 +369,21 @@ export const App: React.FC = () => {
       recordRecentRepo,
       refreshCommandLog,
       upsertRepositorySummary,
+      setErrorBanner,
     ]
+  );
+
+  const refreshStatusOnly = useCallback(
+    async (repoPath: string) => {
+      if (inFlightRefreshRef.current[repoPath]) return;
+      try {
+        const snap = await gitApi.getRepoStatus(repoPath);
+        updateRepoStatus(repoPath, snap);
+      } catch {
+        // Ignore transient status poll errors during external writes
+      }
+    },
+    [updateRepoStatus]
   );
 
   // Startup initialization + background GitHub Release update check
@@ -434,11 +488,28 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeRepoPath, refreshRepo]);
 
+  const repoChangedHandlerRef = useRef<
+    (evt: { repoPath: string; gitMetadataChanged: boolean; workingTreeChanged: boolean }) => void
+  >(() => {});
+
+  useEffect(() => {
+    repoChangedHandlerRef.current = (evt) => {
+      const sinceLast = Date.now() - (lastFullRefreshAtRef.current[evt.repoPath] ?? 0);
+      if (!evt.gitMetadataChanged && evt.workingTreeChanged) {
+        // Fast path: only a working-tree file was edited — run 1 `git status` instead of 10 git commands
+        void refreshStatusOnly(evt.repoPath);
+      } else if (sinceLast > 650) {
+        // Coalesce watcher echoes right after our own full refresh
+        void refreshRepo(evt.repoPath);
+      }
+    };
+  }, [refreshRepo, refreshStatusOnly]);
+
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     void gitApi
       .onRepoChanged((evt) => {
-        void refreshRepo(evt.repoPath);
+        repoChangedHandlerRef.current(evt);
       })
       .then((fn) => {
         unlisten = fn;
@@ -446,7 +517,7 @@ export const App: React.FC = () => {
     return () => {
       unlisten?.();
     };
-  }, [refreshRepo]);
+  }, []);
 
   useEffect(() => {
     if (!activeRepo || !selectedFile) {
@@ -1724,16 +1795,20 @@ export const App: React.FC = () => {
             )}
 
             {viewMode === "pull-requests" && (
-              <PullRequestsPane
-                repo={activeRepo}
-                isBusy={isBusy}
-                onRefreshRepo={() => refreshRepo(activeRepo.rootPath)}
-                onToast={showToast}
-              />
+              <Suspense fallback={<SkeletonDetail cards={3} />}>
+                <PullRequestsPane
+                  repo={activeRepo}
+                  isBusy={isBusy}
+                  onRefreshRepo={() => refreshRepo(activeRepo.rootPath)}
+                  onToast={showToast}
+                />
+              </Suspense>
             )}
 
             {viewMode === "pipelines" && (
-              <PipelinesPane repo={activeRepo} onToast={showToast} />
+              <Suspense fallback={<SkeletonDetail cards={3} />}>
+                <PipelinesPane repo={activeRepo} onToast={showToast} />
+              </Suspense>
             )}
 
             {viewMode === "stash" && inspectedStash && (
@@ -2000,6 +2075,7 @@ export const App: React.FC = () => {
         />
       )}
 
+      <Suspense fallback={null}>
       {activeModal?.kind === "worktree-lfs" && activeRepo && (
         <WorktreeLfsModal
           repo={activeRepo}
@@ -2178,6 +2254,7 @@ export const App: React.FC = () => {
           onClose={() => setActiveModal(null)}
         />
       )}
+      </Suspense>
 
       <ToastStack
         toasts={toasts}

@@ -86,7 +86,7 @@ interface CommitGraphCanvasProps {
   onRevealInFinder?: (filePath: string) => void;
 }
 
-export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
+export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = React.memo(({
   repoPath,
   commits,
   branches,
@@ -901,4 +901,4 @@ export const CommitGraphCanvas: React.FC<CommitGraphCanvasProps> = ({
       </div>
     </div>
   );
-};
+});

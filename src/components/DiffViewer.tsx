@@ -189,7 +189,7 @@ interface DiffViewerProps {
   onRevealInFinder?: (filePath: string) => void;
 }
 
-export const DiffViewer: React.FC<DiffViewerProps> = ({
+export const DiffViewer: React.FC<DiffViewerProps> = React.memo(({
   repoPath,
   commitOid = null,
   diff,
@@ -770,4 +770,4 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       )}
     </div>
   );
-};
+});
