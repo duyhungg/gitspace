@@ -3,6 +3,7 @@ name = "source-space"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description = "SourceSpace — Fast Cross-Platform Git GUI Client for macOS and Windows"
 
 [lib]
