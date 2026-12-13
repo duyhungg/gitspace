@@ -17,8 +17,10 @@
   --accent-hover: #2563eb;
   --green: #3fb950;
   --green-bg: rgba(46, 160, 67, 0.16);
+  --green-word-bg: rgba(46, 160, 67, 0.42);
   --red: #f85149;
   --red-bg: rgba(248, 81, 73, 0.16);
+  --red-word-bg: rgba(248, 81, 73, 0.42);
   --amber: #d29922;
   --amber-bg: rgba(210, 153, 34, 0.18);
   --purple: #a371f7;
@@ -111,8 +113,10 @@
   --accent-hover: #1d4ed8;
   --green: #1a7f37;
   --green-bg: rgba(45, 164, 78, 0.15);
+  --green-word-bg: rgba(45, 164, 78, 0.36);
   --red: #cf222e;
   --red-bg: rgba(207, 34, 46, 0.12);
+  --red-word-bg: rgba(207, 34, 46, 0.28);
   --amber: #9a6700;
   --amber-bg: rgba(212, 167, 44, 0.18);
   --purple: #8250df;
@@ -1335,6 +1339,18 @@ textarea {
 .diff-line.deletion,
 .diff-cell-del {
   background: var(--red-bg);
+}
+
+.diff-word-add {
+  background: var(--green-word-bg);
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.diff-word-del {
+  background: var(--red-word-bg);
+  border-radius: 3px;
+  padding: 0 1px;
 }
 
 .diff-clickable {

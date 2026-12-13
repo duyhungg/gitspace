@@ -7,6 +7,7 @@ import type {
   CommandLogEntry,
   CommitDetails,
   CommitGraphRow,
+  CompareRefsPayload,
   ConflictFileDetails,
   ConflictResolution,
   FileDiff,
@@ -764,6 +765,48 @@ export const gitApi = {
       runId,
       token,
     });
+  },
+
+  async compareRefs(
+    repoPath: string,
+    baseRef: string,
+    targetRef: string
+  ): Promise<CompareRefsPayload> {
+    if (!isTauri()) {
+      return { baseRef, targetRef, behindCount: 0, aheadCount: 0, files: [] };
+    }
+    return call<CompareRefsPayload>("compare_refs", {
+      repoPath,
+      baseRef,
+      targetRef,
+    });
+  },
+
+  async compareFileDiff(
+    repoPath: string,
+    baseRef: string,
+    targetRef: string,
+    filePath: string
+  ): Promise<FileDiff> {
+    if (!isTauri()) {
+      return {
+        oldPath: filePath,
+        newPath: filePath,
+        isBinary: false,
+        hunks: [],
+      };
+    }
+    return call<FileDiff>("compare_file_diff", {
+      repoPath,
+      baseRef,
+      targetRef,
+      filePath,
+    });
+  },
+
+  async undoLastCommit(repoPath: string): Promise<string> {
+    if (!isTauri()) return "";
+    return call<string>("undo_last_commit", { repoPath });
   },
 
   async mergeBranch(

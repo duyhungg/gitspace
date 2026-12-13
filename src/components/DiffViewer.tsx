@@ -71,6 +71,103 @@ function buildSplitRows(hunk: DiffHunk): SplitRow[] {
   return rows;
 }
 
+interface WordSegment {
+  text: string;
+  changed: boolean;
+}
+
+function tokenizeWords(line: string): string[] {
+  return line.match(/[A-Za-z0-9_]+|\s+|[^\sA-Za-z0-9_]+/g) ?? [];
+}
+
+function computeWordDiff(
+  oldLine: string,
+  newLine: string
+): { oldSegs: WordSegment[]; newSegs: WordSegment[] } | null {
+  if (!oldLine || !newLine || oldLine === newLine) return null;
+  if (oldLine.length > 500 || newLine.length > 500) return null;
+
+  const a = tokenizeWords(oldLine);
+  const b = tokenizeWords(newLine);
+  if (a.length * b.length > 25000) return null;
+
+  const m = a.length;
+  const n = b.length;
+  const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (a[i] === b[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+      }
+    }
+  }
+
+  const pushSeg = (list: WordSegment[], text: string, changed: boolean) => {
+    const prev = list[list.length - 1];
+    if (prev && prev.changed === changed) {
+      prev.text += text;
+    } else {
+      list.push({ text, changed });
+    }
+  };
+
+  const oldSegs: WordSegment[] = [];
+  const newSegs: WordSegment[] = [];
+  let i = 0;
+  let j = 0;
+  let commonLen = 0;
+
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      pushSeg(oldSegs, a[i], false);
+      pushSeg(newSegs, b[j], false);
+      commonLen += a[i].length;
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      pushSeg(oldSegs, a[i], true);
+      i++;
+    } else {
+      pushSeg(newSegs, b[j], true);
+      j++;
+    }
+  }
+  while (i < m) {
+    pushSeg(oldSegs, a[i++], true);
+  }
+  while (j < n) {
+    pushSeg(newSegs, b[j++], true);
+  }
+
+  const maxLen = Math.max(oldLine.length, newLine.length);
+  if (maxLen > 0 && commonLen / maxLen < 0.2) return null;
+
+  return { oldSegs, newSegs };
+}
+
+function renderWithWordDiff(
+  content: string,
+  segments: WordSegment[] | undefined,
+  kind: "addition" | "deletion"
+): React.ReactNode {
+  if (!segments || segments.length === 0) {
+    return highlightCodeLine(content);
+  }
+  const cls = kind === "addition" ? "diff-word-add" : "diff-word-del";
+  return segments.map((seg, idx) =>
+    seg.changed ? (
+      <span key={idx} className={cls}>
+        {highlightCodeLine(seg.text)}
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{highlightCodeLine(seg.text)}</React.Fragment>
+    )
+  );
+}
+
 interface DiffViewerProps {
   repoPath?: string;
   commitOid?: string | null;
@@ -155,13 +252,38 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   }, [repoPath, diff?.newPath, isImageFile, isStagedView, commitOid]);
 
   const splitRowsByHunk = useMemo(() => {
-    if (!diff || displayMode !== "split") return {};
+    if (!diff) return {};
     const map: Record<number, SplitRow[]> = {};
     for (const h of diff.hunks) {
       map[h.index] = buildSplitRows(h);
     }
     return map;
-  }, [diff, displayMode]);
+  }, [diff]);
+
+  const wordDiffByHunkAndLine = useMemo(() => {
+    const map: Record<number, Record<number, WordSegment[]>> = {};
+    if (!diff) return map;
+    for (const h of diff.hunks) {
+      const lineMap: Record<number, WordSegment[]> = {};
+      const rows = splitRowsByHunk[h.index] ?? [];
+      for (const pair of rows) {
+        if (
+          pair.left &&
+          pair.right &&
+          pair.left.kind === "deletion" &&
+          pair.right.kind === "addition"
+        ) {
+          const wd = computeWordDiff(pair.left.content, pair.right.content);
+          if (wd) {
+            lineMap[pair.left.index] = wd.oldSegs;
+            lineMap[pair.right.index] = wd.newSegs;
+          }
+        }
+      }
+      map[h.index] = lineMap;
+    }
+    return map;
+  }, [diff, splitRowsByHunk]);
 
   const toggleLineSelection = (hunkIdx: number, lineIdx: number) => {
     if (readOnly) return;
@@ -517,7 +639,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                           <span className="lineno">{line.newLineno ?? ""}</span>
                           <span className="diff-sign">{sign}</span>
                           <span className="diff-code">
-                            {highlightCodeLine(line.content)}
+                            {isChange
+                              ? renderWithWordDiff(
+                                  line.content,
+                                  wordDiffByHunkAndLine[hunk.index]?.[line.index],
+                                  line.kind as "addition" | "deletion"
+                                )
+                              : highlightCodeLine(line.content)}
                           </span>
                         </div>
                       );
@@ -574,7 +702,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                             }}
                           >
                             {pair.left
-                              ? highlightCodeLine(pair.left.content)
+                              ? leftChange
+                                ? renderWithWordDiff(
+                                    pair.left.content,
+                                    wordDiffByHunkAndLine[hunk.index]?.[pair.left.index],
+                                    "deletion"
+                                  )
+                                : highlightCodeLine(pair.left.content)
                               : ""}
                           </span>
 
@@ -617,7 +751,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                             }}
                           >
                             {pair.right
-                              ? highlightCodeLine(pair.right.content)
+                              ? rightChange
+                                ? renderWithWordDiff(
+                                    pair.right.content,
+                                    wordDiffByHunkAndLine[hunk.index]?.[pair.right.index],
+                                    "addition"
+                                  )
+                                : highlightCodeLine(pair.right.content)
                               : ""}
                           </span>
                         </div>

@@ -36,8 +36,9 @@ use crate::hosting::{
     PipelineRunSummary, PullRequestDetail, PullRequestSummary,
 };
 use crate::inspect::{
-    parse_commit_header_and_files, parse_conflict_markers, parse_line_porcelain_blame, BlameLine,
-    CommitDetails, ConflictFileDetails, ConflictResolution, COMMIT_DETAIL_HEADER_FORMAT,
+    parse_commit_header_and_files, parse_conflict_markers, parse_diff_tree_name_status_z,
+    parse_line_porcelain_blame, BlameLine, CommitDetails, CommitFileDelta, ConflictFileDetails,
+    ConflictResolution, COMMIT_DETAIL_HEADER_FORMAT,
 };
 use crate::log::{parse_log_and_layout_graph, CommitGraphRow, GIT_LOG_FORMAT};
 use crate::ops::{
@@ -72,6 +73,16 @@ pub struct StashItem {
     pub reference: String,
     pub message: String,
     pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareRefsPayload {
+    pub base_ref: String,
+    pub target_ref: String,
+    pub behind_count: usize,
+    pub ahead_count: usize,
+    pub files: Vec<CommitFileDelta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1559,6 +1570,144 @@ impl GitEngine {
     ) -> GitResult<()> {
         let info = self.detect_hosting_provider(repo_root).await?;
         cancel_pipeline_api(&info, run_id, token).await
+    }
+
+    // =========================================================================
+    // Compare Any Two Refs (Branches / Commits / Tags) & 1-Click Undo Commit
+    // =========================================================================
+
+    pub async fn compare_refs(
+        &self,
+        repo_root: &Path,
+        base_ref: &str,
+        target_ref: &str,
+    ) -> GitResult<CompareRefsPayload> {
+        let base = base_ref.trim().to_string();
+        let target = target_ref.trim().to_string();
+        if base.is_empty() || target.is_empty() {
+            return Err(GitError::ParseError(
+                "Both base and target refs are required.".to_string(),
+            ));
+        }
+        let range_spec = format!("{}...{}", base, target);
+
+        let (diff_out, count_out) = tokio::try_join!(
+            self.runner.exec(
+                Some(repo_root),
+                ["diff", "--name-status", "-z", "-M", &base, &target],
+                CommandOptions::read_only(),
+            ),
+            self.runner.exec(
+                Some(repo_root),
+                ["rev-list", "--left-right", "--count", &range_spec],
+                CommandOptions {
+                    read_only: true,
+                    allowed_exit_codes: vec![0, 128],
+                    ..CommandOptions::default()
+                },
+            ),
+        )?;
+
+        let files = parse_diff_tree_name_status_z(&diff_out.stdout);
+        let counts_text = count_out.stdout_lossy();
+        let mut parts = counts_text.split_whitespace();
+        let behind_count = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let ahead_count = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+
+        Ok(CompareRefsPayload {
+            base_ref: base,
+            target_ref: target,
+            behind_count,
+            ahead_count,
+            files,
+        })
+    }
+
+    pub async fn compare_file_diff(
+        &self,
+        repo_root: &Path,
+        base_ref: &str,
+        target_ref: &str,
+        file_path: &str,
+    ) -> GitResult<FileDiff> {
+        let out = self
+            .runner
+            .exec(
+                Some(repo_root),
+                [
+                    "diff",
+                    "--unified=3",
+                    "--no-color",
+                    "-M",
+                    base_ref.trim(),
+                    target_ref.trim(),
+                    "--",
+                    file_path,
+                ],
+                CommandOptions::read_only(),
+            )
+            .await?;
+        let parsed = parse_unified_diff(&out.stdout_lossy())
+            .into_iter()
+            .next()
+            .unwrap_or(FileDiff {
+                old_path: file_path.to_string(),
+                new_path: file_path.to_string(),
+                is_binary: false,
+                header_lines: Vec::new(),
+                hunks: Vec::new(),
+            });
+        Ok(parsed)
+    }
+
+    pub async fn undo_last_commit(&self, repo_root: &Path) -> GitResult<String> {
+        let root = repo_root.to_path_buf();
+        let runner = self.runner.clone();
+
+        self.queues
+            .run_exclusive(repo_root, move || async move {
+                let msg_out = runner
+                    .exec(
+                        Some(&root),
+                        ["log", "-1", "--pretty=%B", "HEAD"],
+                        CommandOptions::read_only(),
+                    )
+                    .await?;
+                let prev_message = msg_out.stdout_lossy().trim().to_string();
+
+                let parent_check = runner
+                    .exec(
+                        Some(&root),
+                        ["rev-parse", "--verify", "--quiet", "HEAD~1"],
+                        CommandOptions {
+                            read_only: true,
+                            allowed_exit_codes: vec![0, 1],
+                            ..CommandOptions::default()
+                        },
+                    )
+                    .await?;
+
+                if parent_check.status_code == Some(0) {
+                    runner
+                        .exec(
+                            Some(&root),
+                            ["reset", "--soft", "HEAD~1"],
+                            CommandOptions::default(),
+                        )
+                        .await?;
+                } else {
+                    runner
+                        .exec(
+                            Some(&root),
+                            ["update-ref", "-d", "HEAD"],
+                            CommandOptions::default(),
+                        )
+                        .await?;
+                }
+
+                Ok::<String, GitError>(prev_message)
+            })
+            .await
     }
 
     pub async fn merge_branch(
