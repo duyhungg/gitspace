@@ -11,6 +11,7 @@ import {
   FolderOpen,
   FolderTree,
   GitBranch,
+  GitCompareArrows,
   GitFork,
   History,
   Loader2,
@@ -63,6 +64,7 @@ interface TopToolbarProps {
   onOpenWorktreeLfsModal: () => void;
   onOpenReflogModal: () => void;
   onOpenGitFlowModal: () => void;
+  onOpenCompareModal: () => void;
   onOpenInTerminal: () => void;
   onOpenInEditor: () => void;
   onRevealInFinder: () => void;
@@ -94,6 +96,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenWorktreeLfsModal,
   onOpenReflogModal,
   onOpenGitFlowModal,
+  onOpenCompareModal,
   onOpenInTerminal,
   onOpenInEditor,
   onRevealInFinder,
@@ -350,6 +353,20 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
             {toolsOpen && (
               <div className="tb-dropdown-menu">
+                <button
+                  type="button"
+                  className="tb-dropdown-item"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenCompareModal();
+                  }}
+                >
+                  <GitCompareArrows size={14} color="var(--accent)" />
+                  <div>
+                    <div className="tb-dropdown-item-title">Compare Branches / Commits</div>
+                    <div className="tb-dropdown-item-sub">Inspect full diff between any two refs</div>
+                  </div>
+                </button>
                 <button
                   type="button"
                   className="tb-dropdown-item"

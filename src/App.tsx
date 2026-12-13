@@ -14,6 +14,7 @@ import {
 } from "./components/ActionModals";
 import { BlameModal } from "./components/BlameModal";
 import { CommitGraphCanvas } from "./components/CommitGraphCanvas";
+import { CompareRefsModal } from "./components/CompareRefsModal";
 import { ConflictResolverModal } from "./components/ConflictResolverModal";
 import { DiffViewer, type DiffDisplayMode } from "./components/DiffViewer";
 import { GitConsoleDrawer } from "./components/GitConsoleDrawer";
@@ -99,6 +100,7 @@ type ActiveModal =
   | { kind: "worktree-lfs" }
   | { kind: "reflog" }
   | { kind: "gitflow" }
+  | { kind: "compare"; baseRef: string | null; targetRef: string | null }
   | { kind: "palette" }
   | { kind: "conflict"; details: ConflictFileDetails }
   | { kind: "blame"; filePath: string; lines: BlameLine[] }
@@ -705,6 +707,34 @@ export const App: React.FC = () => {
           run: () => setActiveModal({ kind: "gitflow" }),
         },
         {
+          id: "compare-refs",
+          label: "Compare Two Branches / Commits…",
+          run: () =>
+            setActiveModal({
+              kind: "compare",
+              baseRef: null,
+              targetRef: activeRepo.status.branch.head || "HEAD",
+            }),
+        },
+        {
+          id: "undo-commit",
+          label: "Undo Last Commit (Soft Reset — Keep Staged)",
+          run: () => {
+            if (
+              !window.confirm(
+                "Undo the last commit (git reset --soft HEAD~1)? All changes will remain staged."
+              )
+            ) {
+              return;
+            }
+            void runAction(async () => {
+              await gitApi.undoLastCommit(activeRepo.rootPath);
+              await refreshRepo(activeRepo.rootPath);
+              showToast("Undid last commit (changes kept staged).");
+            }, "Undoing last commit…");
+          },
+        },
+        {
           id: "fetch",
           label: "Fetch All Remotes (--prune)",
           run: () =>
@@ -802,6 +832,13 @@ export const App: React.FC = () => {
         onOpenWorktreeLfsModal={() => setActiveModal({ kind: "worktree-lfs" })}
         onOpenReflogModal={() => setActiveModal({ kind: "reflog" })}
         onOpenGitFlowModal={() => setActiveModal({ kind: "gitflow" })}
+        onOpenCompareModal={() =>
+          setActiveModal({
+            kind: "compare",
+            baseRef: null,
+            targetRef: activeRepo?.status.branch.head || "HEAD",
+          })
+        }
         onOpenInTerminal={() =>
           activeRepo && void gitApi.openInTerminal(activeRepo.rootPath)
         }
@@ -1066,6 +1103,13 @@ export const App: React.FC = () => {
                   initialNote: branch.note,
                 })
               }
+              onCompareBranch={(branchName) =>
+                setActiveModal({
+                  kind: "compare",
+                  baseRef: branchName,
+                  targetRef: activeRepo.status.branch.head || "HEAD",
+                })
+              }
               onDeleteBranch={(name) => {
                 if (!window.confirm(`Delete local branch '${name}'?`)) return;
                 void runAction(async () => {
@@ -1234,6 +1278,30 @@ export const App: React.FC = () => {
                 onResolveConflictFile={handleOpenConflictResolver}
                 onOpenBlame={handleOpenBlame}
                 onOpenFileHistory={handleOpenFileHistory}
+                lastCommit={
+                  activeCommits[0]
+                    ? {
+                        shortOid: activeCommits[0].shortOid,
+                        subject: activeCommits[0].subject,
+                      }
+                    : null
+                }
+                onUndoLastCommit={async () => {
+                  if (
+                    !window.confirm(
+                      "Undo last commit (git reset --soft HEAD~1)? Your changes will stay staged."
+                    )
+                  ) {
+                    return null;
+                  }
+                  let restoredMsg: string | null = null;
+                  await runAction(async () => {
+                    restoredMsg = await gitApi.undoLastCommit(activeRepo.rootPath);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast("Undid last commit — changes kept staged.");
+                  }, "Undoing last commit…");
+                  return restoredMsg;
+                }}
                 onApplyHunkOrLines={(
                   hunkIdx,
                   lines,
@@ -1461,6 +1529,30 @@ export const App: React.FC = () => {
                     onResolveConflictFile={handleOpenConflictResolver}
                     onOpenBlame={handleOpenBlame}
                     onOpenFileHistory={handleOpenFileHistory}
+                lastCommit={
+                  activeCommits[0]
+                    ? {
+                        shortOid: activeCommits[0].shortOid,
+                        subject: activeCommits[0].subject,
+                      }
+                    : null
+                }
+                onUndoLastCommit={async () => {
+                  if (
+                    !window.confirm(
+                      "Undo last commit (git reset --soft HEAD~1)? Your changes will stay staged."
+                    )
+                  ) {
+                    return null;
+                  }
+                  let restoredMsg: string | null = null;
+                  await runAction(async () => {
+                    restoredMsg = await gitApi.undoLastCommit(activeRepo.rootPath);
+                    await refreshRepo(activeRepo.rootPath);
+                    showToast("Undid last commit — changes kept staged.");
+                  }, "Undoing last commit…");
+                  return restoredMsg;
+                }}
                     onApplyHunkOrLines={() => {}}
                     onCommit={async (message, amend, signoff, pushAfter) => {
                       await runAction(async () => {
@@ -1978,6 +2070,21 @@ export const App: React.FC = () => {
               showToast(`Reset (${mode}) to ${oid.slice(0, 7)}`);
             });
           }}
+        />
+      )}
+
+      {activeModal?.kind === "compare" && activeRepo && (
+        <CompareRefsModal
+          repoPath={activeRepo.rootPath}
+          currentBranch={activeRepo.status.branch.head}
+          branches={activeRepo.branches}
+          tags={activeRepo.tags}
+          commits={activeCommits}
+          initialBaseRef={activeModal.baseRef}
+          initialTargetRef={activeModal.targetRef}
+          diffDisplayMode={diffDisplayMode}
+          onChangeDiffDisplayMode={setDiffDisplayMode}
+          onClose={() => setActiveModal(null)}
         />
       )}
 

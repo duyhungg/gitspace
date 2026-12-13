@@ -292,6 +292,14 @@ export interface PipelineJobSummary {
   steps: PipelineStepSummary[];
 }
 
+export interface CompareRefsPayload {
+  baseRef: string;
+  targetRef: string;
+  behindCount: number;
+  aheadCount: number;
+  files: CommitFileDelta[];
+}
+
 export interface CommitFileDelta {
   path: string;
   originalPath: string | null;

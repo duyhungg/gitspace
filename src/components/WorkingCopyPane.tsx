@@ -61,6 +61,8 @@ interface WorkingCopyPaneProps {
     signoff: boolean,
     pushAfter: boolean
   ) => Promise<void>;
+  lastCommit?: { shortOid: string; subject: string } | null;
+  onUndoLastCommit?: () => Promise<string | null>;
 }
 
 export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
@@ -84,6 +86,8 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
   onOpenFileHistory,
   onApplyHunkOrLines,
   onCommit,
+  lastCommit,
+  onUndoLastCommit,
 }) => {
   const { t } = usePreferences();
   const [treeMode, setTreeMode] = useState(false);
@@ -405,6 +409,51 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
             ? `${t.commitAndPushTo} ${status.branch.head || "HEAD"}`
             : `${t.commitTo} ${status.branch.head || "HEAD"}`}
         </button>
+
+        {lastCommit && !status.branch.isUnborn && onUndoLastCommit && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              paddingTop: 4,
+              borderTop: "1px solid var(--border-subtle)",
+              fontSize: 11,
+              color: "var(--text-muted)",
+            }}
+          >
+            <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                minWidth: 0,
+              }}
+              title={`Last commit: ${lastCommit.shortOid} — ${lastCommit.subject}`}
+            >
+              <strong style={{ fontFamily: "var(--font-mono)", color: "var(--accent)", marginRight: 5 }}>
+                {lastCommit.shortOid}
+              </strong>
+              {lastCommit.subject}
+            </span>
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={isBusy}
+              title="Undo last commit (git reset --soft HEAD~1) — keeps changes staged and restores commit message"
+              onClick={async () => {
+                const prevMsg = await onUndoLastCommit();
+                if (prevMsg && !commitMessage.trim()) {
+                  setCommitMessage(prevMsg);
+                }
+              }}
+            >
+              <RotateCcw size={10} />
+              <span>Undo</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

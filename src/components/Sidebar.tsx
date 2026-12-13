@@ -75,6 +75,7 @@ interface SidebarProps {
   onRebaseOnto: (upstreamBranch: string) => void;
   onRenameBranch: (oldName: string) => void;
   onOpenBranchNote: (branch: BranchItem) => void;
+  onCompareBranch: (branchName: string) => void;
   onDeleteBranch: (name: string) => void;
   onOpenBranchModal: () => void;
   onOpenTagModal: () => void;
@@ -101,6 +102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRebaseOnto,
   onRenameBranch,
   onOpenBranchNote,
+  onCompareBranch,
   onDeleteBranch,
   onOpenBranchModal,
   onOpenTagModal,
@@ -185,6 +187,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           id: "rebase",
           label: `Rebase '${repo.status.branch.head}' onto '${branch.name}'`,
           onClick: () => onRebaseOnto(branch.name),
+        },
+        {
+          id: "compare",
+          label: `Compare '${branch.name}' with '${repo.status.branch.head}'…`,
+          onClick: () => onCompareBranch(branch.name),
         }
       );
     }

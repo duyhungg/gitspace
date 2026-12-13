@@ -18,7 +18,7 @@ use source_space_git_engine::rebase::{RebaseCommitEntry, RebaseStepInput};
 use source_space_git_engine::reflog::ReflogEntry;
 use source_space_git_engine::runner::CommandLogEntry;
 use source_space_git_engine::status::RepoStatusSnapshot;
-use source_space_git_engine::RepositorySummary;
+use source_space_git_engine::{CompareRefsPayload, RepositorySummary};
 use tauri::{AppHandle, State};
 
 use crate::state::AppState;
@@ -599,6 +599,42 @@ pub async fn cancel_pipeline(
     engine
         .cancel_pipeline(Path::new(&repo_path), run_id, token.as_deref())
         .await
+}
+
+#[tauri::command]
+pub async fn compare_refs(
+    state: State<'_, AppState>,
+    repo_path: String,
+    base_ref: String,
+    target_ref: String,
+) -> GitResult<CompareRefsPayload> {
+    let engine = state.engine()?;
+    engine
+        .compare_refs(Path::new(&repo_path), &base_ref, &target_ref)
+        .await
+}
+
+#[tauri::command]
+pub async fn compare_file_diff(
+    state: State<'_, AppState>,
+    repo_path: String,
+    base_ref: String,
+    target_ref: String,
+    file_path: String,
+) -> GitResult<FileDiff> {
+    let engine = state.engine()?;
+    engine
+        .compare_file_diff(Path::new(&repo_path), &base_ref, &target_ref, &file_path)
+        .await
+}
+
+#[tauri::command]
+pub async fn undo_last_commit(
+    state: State<'_, AppState>,
+    repo_path: String,
+) -> GitResult<String> {
+    let engine = state.engine()?;
+    engine.undo_last_commit(Path::new(&repo_path)).await
 }
 
 #[tauri::command]
