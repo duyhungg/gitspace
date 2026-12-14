@@ -109,8 +109,8 @@ export const GitAuthModal: React.FC<GitAuthModalProps> = ({
   onClose,
   onSavedAndRetry,
 }) => {
-  const { language } = usePreferences();
-  const isVi = language === "vi";
+  const { locale } = usePreferences();
+  const isVi = locale === "vi";
 
   const [username, setUsername] = useState<string>(() => {
     try {

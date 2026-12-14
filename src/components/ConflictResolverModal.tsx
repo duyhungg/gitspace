@@ -281,8 +281,8 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
   onClose,
   onResolve,
 }) => {
-  const { language } = usePreferences();
-  const isVi = language === "vi";
+  const { locale } = usePreferences();
+  const isVi = locale === "vi";
 
   const [segments, setSegments] = useState<MergeSegment[]>(() =>
     parseWorkingContent(details.workingContent)

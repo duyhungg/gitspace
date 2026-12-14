@@ -334,8 +334,8 @@ export const ArgoCdConfigModal: React.FC<ArgoCdConfigModalProps> = ({
   onClose,
   onSaved,
 }) => {
-  const { language } = usePreferences();
-  const isVi = language === "vi";
+  const { locale } = usePreferences();
+  const isVi = locale === "vi";
 
   const [servers, setServers] = useState<ArgoCdServerProfile[]>(() =>
     initialConfig.servers.length > 0
@@ -1111,8 +1111,8 @@ export const ArgoCdDeployView: React.FC<ArgoCdDeployViewProps> = ({
   onSync,
   onOpenConfig,
 }) => {
-  const { language } = usePreferences();
-  const isVi = language === "vi";
+  const { locale } = usePreferences();
+  const isVi = locale === "vi";
   const [kindFilter, setKindFilter] = useState<ResourceKindFilter>("All");
   const [resourceSearch, setResourceSearch] = useState("");
 

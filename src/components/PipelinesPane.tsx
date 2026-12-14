@@ -113,8 +113,8 @@ interface PipelinesPaneProps {
 }
 
 export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) => {
-  const { language } = usePreferences();
-  const isVi = language === "vi";
+  const { locale } = usePreferences();
+  const isVi = locale === "vi";
   const [info, setInfo] = useState<HostingRemoteInfo | null>(null);
   const [token, setToken] = useState("");
   const [showTokenModal, setShowTokenModal] = useState(false);
