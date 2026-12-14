@@ -87,6 +87,11 @@ pub fn run() {
             commands::open_in_editor,
             commands::open_external_url,
             commands::save_git_credentials,
+            commands::argocd_login,
+            commands::argocd_detect_cli_token,
+            commands::argocd_list_applications,
+            commands::argocd_get_application,
+            commands::argocd_sync_application,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Git Space Tauri application");

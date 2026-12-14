@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ArrowRight,
   Ban,
   CheckCircle2,
   Clock,
@@ -8,14 +9,35 @@ import {
   KeyRound,
   Loader2,
   RefreshCw,
+  Rocket,
   RotateCcw,
+  Search,
+  Settings,
   Square,
+  User,
   X,
   XCircle,
 } from "lucide-react";
+import { usePreferences } from "../lib/i18n";
 import { gitApi } from "../lib/ipc";
+import {
+  ArgoCdConfigModal,
+  ArgoCdDeployView,
+  ArgoHealthIcon,
+  argoHealthColor,
+  argoSyncColor,
+  formatArgoTimeAgo,
+  isArgoAppInProgress,
+  loadArgoCdConfig,
+  loadArgoCdToken,
+  resolveArgoTargetForBranch,
+  type ArgoCdRepoConfig,
+  type ResolvedArgoTarget,
+} from "./ArgoCdPanel";
 import { SkeletonDetail, SkeletonRows } from "./LoadingSkeleton";
 import type {
+  ArgoCdAppDetail,
+  ArgoCdAppSummary,
   HostingRemoteInfo,
   PipelineJobSummary,
   PipelineRunSummary,
@@ -91,6 +113,8 @@ interface PipelinesPaneProps {
 }
 
 export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) => {
+  const { language } = usePreferences();
+  const isVi = language === "vi";
   const [info, setInfo] = useState<HostingRemoteInfo | null>(null);
   const [token, setToken] = useState("");
   const [showTokenModal, setShowTokenModal] = useState(false);
@@ -112,6 +136,49 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const prevStatusByIdRef = useRef<Record<number, string>>({});
+
+  // Argo CD state (Multi-Server: Dev / Live — Stage 2 after CI/CD succeeds)
+  const [argoConfig, setArgoConfig] = useState<ArgoCdRepoConfig>(() =>
+    loadArgoCdConfig(repo.rootPath)
+  );
+  const [argoConfigVersion, setArgoConfigVersion] = useState(0);
+  const [showArgoConfig, setShowArgoConfig] = useState(false);
+  const [leftTab, setLeftTab] = useState<"pipelines" | "argo-apps">("pipelines");
+  const [selectedArgoServerId, setSelectedArgoServerId] = useState<string>(
+    () => loadArgoCdConfig(repo.rootPath).servers[0]?.id ?? ""
+  );
+  const [argoApps, setArgoApps] = useState<ArgoCdAppSummary[]>([]);
+  const [loadingArgoApps, setLoadingArgoApps] = useState(false);
+  const [argoAppSearch, setArgoAppSearch] = useState("");
+  const [argoAppStatusFilter, setArgoAppStatusFilter] = useState<
+    "all" | "outofsync" | "healthy" | "degraded"
+  >("all");
+  const [selectedBrowserArgoApp, setSelectedBrowserArgoApp] = useState<string | null>(
+    null
+  );
+  const [detailTab, setDetailTab] = useState<"ci" | "argo">("ci");
+  const [argoDetail, setArgoDetail] = useState<ArgoCdAppDetail | null>(null);
+  const [argoLoading, setArgoLoading] = useState(false);
+  const [argoSyncing, setArgoSyncing] = useState(false);
+  const [argoError, setArgoError] = useState<string | null>(null);
+  const [argoWatching, setArgoWatching] = useState(false);
+  const prevArgoStateRef = useRef<{
+    appName: string;
+    sync: string;
+    health: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const cfg = loadArgoCdConfig(repo.rootPath);
+    setArgoConfig(cfg);
+    setSelectedArgoServerId(cfg.servers[0]?.id ?? "");
+    setArgoApps([]);
+    setSelectedBrowserArgoApp(null);
+    setArgoDetail(null);
+    setArgoError(null);
+    setArgoWatching(false);
+    prevArgoStateRef.current = null;
+  }, [repo.rootPath]);
 
   const localBranches = useMemo(
     () => repo.branches.filter((b) => !b.isRemote).map((b) => b.name),
@@ -165,6 +232,29 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
           onToast(
             `${r.status === "success" ? "✓" : "✕"} ${r.name} (${r.branch}) finished: ${r.status}`
           );
+          if (r.status === "success") {
+            const target = resolveArgoTargetForBranch(argoConfig, r.branch);
+            if (target && target.token) {
+              setArgoWatching(true);
+              if (argoConfig.autoRefreshOnCiSuccess) {
+                void gitApi
+                  .argocdGetApplication(
+                    target.server.serverUrl,
+                    target.token,
+                    target.appName,
+                    true,
+                    target.server.insecure
+                  )
+                  .then((detail) => {
+                    setArgoDetail(detail);
+                    setArgoError(null);
+                  })
+                  .catch((err) => {
+                    setArgoError(err instanceof Error ? err.message : String(err));
+                  });
+              }
+            }
+          }
         }
         prevMap[r.id] = r.status;
       }
@@ -184,7 +274,7 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
       setLoadingRuns(false);
       setIsSyncing(false);
     }
-  }, [info, repo.rootPath, branchFilter, token, selectedRunId, onToast]);
+  }, [info, repo.rootPath, branchFilter, token, selectedRunId, onToast, argoConfig]);
 
   useEffect(() => {
     if (info && info.provider !== "unknown") {
@@ -231,6 +321,229 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
   }, [hasActiveRun]);
 
   const isAuthenticated = Boolean(token || info?.hasCliToken);
+
+  const selectedRunObj = useMemo(
+    () => runs.find((r) => r.id === selectedRunId) ?? null,
+    [runs, selectedRunId]
+  );
+
+  const activeBranchForArgo =
+    selectedRunObj?.branch ||
+    (branchFilter !== "ALL" ? branchFilter : repo.status.branch.head) ||
+    "";
+
+  const mappedArgoTarget = useMemo(
+    () => resolveArgoTargetForBranch(argoConfig, activeBranchForArgo),
+    [argoConfig, activeBranchForArgo, argoConfigVersion]
+  );
+
+  const activeBrowserServer = useMemo(
+    () =>
+      argoConfig.servers.find((s) => s.id === selectedArgoServerId) ??
+      argoConfig.servers[0] ??
+      null,
+    [argoConfig.servers, selectedArgoServerId]
+  );
+
+  const activeBrowserToken = useMemo(
+    () => (activeBrowserServer ? loadArgoCdToken(activeBrowserServer.serverUrl) : ""),
+    [activeBrowserServer, argoConfigVersion]
+  );
+
+  const activeArgoTarget: ResolvedArgoTarget | null = useMemo(() => {
+    if (leftTab === "argo-apps") {
+      if (!activeBrowserServer || !selectedBrowserArgoApp) return null;
+      return {
+        server: activeBrowserServer,
+        appName: selectedBrowserArgoApp,
+        token: activeBrowserToken,
+      };
+    }
+    return mappedArgoTarget;
+  }, [
+    leftTab,
+    activeBrowserServer,
+    activeBrowserToken,
+    selectedBrowserArgoApp,
+    mappedArgoTarget,
+  ]);
+
+  const hasAnyConnectedArgoServer = useMemo(
+    () =>
+      argoConfig.servers.some(
+        (s) => s.serverUrl.trim().length > 0 && loadArgoCdToken(s.serverUrl).length > 0
+      ),
+    [argoConfig.servers, argoConfigVersion]
+  );
+
+  const loadArgoAppsList = useCallback(async () => {
+    if (!activeBrowserServer || !activeBrowserToken) {
+      setArgoApps([]);
+      return;
+    }
+    setLoadingArgoApps(true);
+    setArgoError(null);
+    try {
+      const list = await gitApi.argocdListApplications(
+        activeBrowserServer.serverUrl,
+        activeBrowserToken,
+        activeBrowserServer.insecure
+      );
+      setArgoApps(list);
+      if (list.length > 0 && !list.some((a) => a.name === selectedBrowserArgoApp)) {
+        const preferred =
+          mappedArgoTarget?.server.id === activeBrowserServer.id
+            ? mappedArgoTarget.appName
+            : null;
+        setSelectedBrowserArgoApp(
+          preferred && list.some((a) => a.name === preferred)
+            ? preferred
+            : list[0].name
+        );
+      } else if (list.length === 0) {
+        setSelectedBrowserArgoApp(null);
+      }
+    } catch (err) {
+      setArgoError(err instanceof Error ? err.message : String(err));
+      setArgoApps([]);
+    } finally {
+      setLoadingArgoApps(false);
+    }
+  }, [
+    activeBrowserServer,
+    activeBrowserToken,
+    selectedBrowserArgoApp,
+    mappedArgoTarget,
+  ]);
+
+  useEffect(() => {
+    if (leftTab === "argo-apps" && activeBrowserServer && activeBrowserToken) {
+      void loadArgoAppsList();
+    }
+  }, [leftTab, activeBrowserServer, activeBrowserToken, loadArgoAppsList]);
+
+  const filteredArgoApps = useMemo(() => {
+    const q = argoAppSearch.trim().toLowerCase();
+    return argoApps.filter((app) => {
+      if (argoAppStatusFilter === "outofsync" && app.syncStatus.toLowerCase() !== "outofsync") {
+        return false;
+      }
+      if (argoAppStatusFilter === "healthy" && app.healthStatus.toLowerCase() !== "healthy") {
+        return false;
+      }
+      if (
+        argoAppStatusFilter === "degraded" &&
+        app.healthStatus.toLowerCase() !== "degraded" &&
+        app.healthStatus.toLowerCase() !== "progressing"
+      ) {
+        return false;
+      }
+      if (q) {
+        return (
+          app.name.toLowerCase().includes(q) ||
+          app.namespace.toLowerCase().includes(q) ||
+          app.project.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [argoApps, argoAppSearch, argoAppStatusFilter]);
+
+  const loadArgoApp = useCallback(
+    async (hardRefresh = false, silent = false) => {
+      if (!activeArgoTarget || !activeArgoTarget.token) return;
+      if (!silent) setArgoLoading(true);
+      setArgoError(null);
+      try {
+        const detail = await gitApi.argocdGetApplication(
+          activeArgoTarget.server.serverUrl,
+          activeArgoTarget.token,
+          activeArgoTarget.appName,
+          hardRefresh,
+          activeArgoTarget.server.insecure
+        );
+        const prev = prevArgoStateRef.current;
+        if (prev && prev.appName === detail.name) {
+          const wasBusy =
+            prev.health.toLowerCase() === "progressing" ||
+            prev.sync.toLowerCase() === "outofsync";
+          const isNowHealthy =
+            detail.syncStatus.toLowerCase() === "synced" &&
+            detail.healthStatus.toLowerCase() === "healthy";
+          const isNowDegraded =
+            detail.healthStatus.toLowerCase() === "degraded";
+          if (wasBusy && isNowHealthy) {
+            onToast(
+              `✓ Argo CD [${activeArgoTarget.server.name}] (${detail.name}): Synced & Healthy`
+            );
+            setArgoWatching(false);
+          } else if (
+            prev.health.toLowerCase() !== "degraded" &&
+            isNowDegraded
+          ) {
+            onToast(
+              `✕ Argo CD [${activeArgoTarget.server.name}] (${detail.name}): Degraded`
+            );
+            setArgoWatching(false);
+          }
+        }
+        prevArgoStateRef.current = {
+          appName: detail.name,
+          sync: detail.syncStatus,
+          health: detail.healthStatus,
+        };
+        setArgoDetail(detail);
+      } catch (err) {
+        setArgoError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!silent) setArgoLoading(false);
+      }
+    },
+    [activeArgoTarget, onToast]
+  );
+
+  useEffect(() => {
+    if (activeArgoTarget && activeArgoTarget.token) {
+      void loadArgoApp(false, false);
+    } else {
+      setArgoDetail(null);
+      setArgoError(null);
+    }
+  }, [activeArgoTarget, loadArgoApp]);
+
+  // Fast poll Argo CD (every 20s) while watching after CI/CD success or while app is Progressing/OutOfSync
+  const argoInProgress = isArgoAppInProgress(argoDetail);
+  useEffect(() => {
+    if (!activeArgoTarget || !activeArgoTarget.token) return;
+    if (!argoWatching && !argoInProgress) return;
+    const timer = window.setInterval(() => {
+      void loadArgoApp(false, true);
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [activeArgoTarget, argoWatching, argoInProgress, loadArgoApp]);
+
+  const handleArgoSync = async () => {
+    if (!activeArgoTarget || !activeArgoTarget.token) return;
+    setArgoSyncing(true);
+    setArgoError(null);
+    try {
+      const detail = await gitApi.argocdSyncApplication(
+        activeArgoTarget.server.serverUrl,
+        activeArgoTarget.token,
+        activeArgoTarget.appName,
+        activeArgoTarget.server.insecure
+      );
+      setArgoDetail(detail);
+      setArgoWatching(true);
+      onToast(
+        `Argo CD [${activeArgoTarget.server.name}] (${activeArgoTarget.appName}): Sync triggered`
+      );
+    } catch (err) {
+      setArgoError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setArgoSyncing(false);
+    }
+  };
 
   // Realtime polling: every 1 minute (60s) when authenticated & Auto is ON
   useEffect(() => {
@@ -361,6 +674,26 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
             </label>
             <button
               type="button"
+              className="btn btn-xs"
+              title={
+                hasAnyConnectedArgoServer
+                  ? `Argo CD (${argoConfig.servers.length} servers configured)`
+                  : "Configure Argo CD"
+              }
+              onClick={() => setShowArgoConfig(true)}
+            >
+              <Rocket
+                size={11}
+                color={
+                  hasAnyConnectedArgoServer
+                    ? "var(--green)"
+                    : "var(--text-secondary)"
+                }
+              />
+              <span>Argo</span>
+            </button>
+            <button
+              type="button"
               className="btn btn-xs btn-icon"
               title={
                 token
@@ -379,14 +712,230 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
             <button
               type="button"
               className="btn btn-xs btn-icon"
-              disabled={loadingRuns || isSyncing}
-              title="Refresh Pipelines"
-              onClick={() => void loadRuns(false)}
+              disabled={leftTab === "argo-apps" ? loadingArgoApps : loadingRuns || isSyncing}
+              title={leftTab === "argo-apps" ? "Refresh Argo CD Apps" : "Refresh Pipelines"}
+              onClick={() =>
+                leftTab === "argo-apps"
+                  ? void loadArgoAppsList()
+                  : void loadRuns(false)
+              }
             >
-              <RefreshCw size={11} className={loadingRuns || isSyncing ? "ci-spin" : undefined} />
+              <RefreshCw
+                size={11}
+                className={
+                  (leftTab === "argo-apps" ? loadingArgoApps : loadingRuns || isSyncing)
+                    ? "ci-spin"
+                    : undefined
+                }
+              />
             </button>
           </div>
         </div>
+
+        {/* Mode switcher: CI/CD Pipelines vs All Argo CD Apps */}
+        <div
+          style={{
+            display: "flex",
+            padding: "5px 8px",
+            borderBottom: "1px solid var(--border)",
+            background: "var(--bg-panel)",
+          }}
+        >
+          <div className="segmented-control" style={{ width: "100%" }}>
+            <button
+              type="button"
+              style={{ flex: 1, justifyContent: "center" }}
+              className={leftTab === "pipelines" ? "active" : ""}
+              onClick={() => setLeftTab("pipelines")}
+            >
+              <Activity size={11} />
+              <span>Pipelines</span>
+            </button>
+            <button
+              type="button"
+              style={{ flex: 1, justifyContent: "center" }}
+              className={leftTab === "argo-apps" ? "active" : ""}
+              onClick={() => setLeftTab("argo-apps")}
+            >
+              <Rocket size={11} />
+              <span>
+                Argo Apps{argoApps.length > 0 ? ` (${argoApps.length})` : ""}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {leftTab === "argo-apps" ? (
+          <>
+            <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: 6 }}>
+              {argoConfig.servers.length > 0 && (
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                  {argoConfig.servers.map((srv) => {
+                    const isAct = activeBrowserServer?.id === srv.id;
+                    const hasTok = Boolean(loadArgoCdToken(srv.serverUrl));
+                    return (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        className={`btn btn-xs ${isAct ? "btn-primary" : ""}`}
+                        onClick={() => {
+                          setSelectedArgoServerId(srv.id);
+                          setSelectedBrowserArgoApp(null);
+                          setArgoApps([]);
+                        }}
+                        title={srv.serverUrl}
+                      >
+                        <span
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: "50%",
+                            background: hasTok ? "var(--green)" : "var(--amber)",
+                            display: "inline-block",
+                          }}
+                        />
+                        <span>{srv.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div style={{ position: "relative" }}>
+                <Search
+                  size={11}
+                  color="var(--text-muted)"
+                  style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)" }}
+                />
+                <input
+                  className="input"
+                  style={{ width: "100%", paddingLeft: 26, height: 26, fontSize: 11.5 }}
+                  placeholder="Search Argo CD app or namespace…"
+                  value={argoAppSearch}
+                  onChange={(e) => setArgoAppSearch(e.target.value)}
+                />
+              </div>
+              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                {(["all", "outofsync", "healthy", "degraded"] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className={`btn btn-xs ${argoAppStatusFilter === st ? "btn-primary" : ""}`}
+                    onClick={() => setArgoAppStatusFilter(st)}
+                  >
+                    {st === "all"
+                      ? "All"
+                      : st === "outofsync"
+                      ? "OutOfSync"
+                      : st === "healthy"
+                      ? "Healthy"
+                      : "Degraded/Busy"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="file-list" style={{ padding: 4 }}>
+              {!activeBrowserServer || !activeBrowserToken ? (
+                <div className="empty-state" style={{ padding: 20 }}>
+                  <Rocket size={26} color="var(--accent)" />
+                  <div style={{ fontSize: 12 }}>
+                    {!activeBrowserServer
+                      ? "Connect Argo CD (Dev / Live) to browse all apps."
+                      : `Authenticate "${activeBrowserServer.name}" to browse its apps.`}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-primary"
+                    onClick={() => setShowArgoConfig(true)}
+                  >
+                    <Settings size={11} />
+                    <span>Configure Argo CD</span>
+                  </button>
+                </div>
+              ) : loadingArgoApps && argoApps.length === 0 ? (
+                <SkeletonRows count={7} compact />
+              ) : filteredArgoApps.length === 0 ? (
+                <div className="empty-state">No Argo CD apps match this filter.</div>
+              ) : (
+                filteredArgoApps.map((app) => (
+                  <div
+                    key={app.name}
+                    onClick={() => setSelectedBrowserArgoApp(app.name)}
+                    style={{
+                      padding: "8px 9px",
+                      borderRadius: 6,
+                      cursor: "pointer",
+                      marginBottom: 3,
+                      background:
+                        selectedBrowserArgoApp === app.name
+                          ? "var(--bg-selected)"
+                          : "transparent",
+                      border:
+                        selectedBrowserArgoApp === app.name
+                          ? "1px solid var(--border)"
+                          : "1px solid transparent",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                      <ArgoHealthIcon health={app.healthStatus} size={13} />
+                      <span
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 12,
+                          fontFamily: "var(--font-mono)",
+                          color: "var(--text-primary)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          flex: 1,
+                        }}
+                        title={app.name}
+                      >
+                        {app.name}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        marginTop: 4,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        fontSize: 10.5,
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {app.namespace || app.project}
+                      </span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                        <span style={{ color: argoSyncColor(app.syncStatus), fontWeight: 600 }}>
+                          {app.syncStatus}
+                        </span>
+                        <span>·</span>
+                        <span style={{ color: argoHealthColor(app.healthStatus), fontWeight: 600 }}>
+                          {app.healthStatus}
+                        </span>
+                        {app.operationFinishedAt && (
+                          <>
+                            <span>·</span>
+                            <span
+                              title={new Date(app.operationFinishedAt).toLocaleString()}
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {formatArgoTimeAgo(app.operationFinishedAt, isVi)}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        ) : (
+          <>
 
         <div
           style={{
@@ -560,25 +1109,63 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
                     color: "var(--text-muted)",
                   }}
                 >
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                    <span className="ref-badge ref-head" style={{ maxWidth: 135, overflow: "hidden", textOverflow: "ellipsis" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0, overflow: "hidden" }}>
+                    <span className="ref-badge ref-head" style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis" }}>
                       {run.branch || run.event}
                     </span>
-                    <span style={{ fontFamily: "var(--font-mono)" }}>{run.shortSha}</span>
+                    <span style={{ fontFamily: "var(--font-mono)", flexShrink: 0 }}>{run.shortSha}</span>
+                    {run.actor && (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 3,
+                          minWidth: 0,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          color: "var(--text-secondary)",
+                        }}
+                        title={run.actor}
+                      >
+                        <User size={10} style={{ flexShrink: 0 }} />
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {run.actor}
+                        </span>
+                      </span>
+                    )}
                   </span>
                   <span style={{ flexShrink: 0 }}>
                     {formatIsoShort(run.updatedAt || run.createdAt)}
                   </span>
                 </div>
               </div>
-            ))
-          )}
-        </div>
+              ))
+            )}
+          </div>
+          </>
+        )}
       </div>
 
-      {/* RIGHT COLUMN: JOBS & STEPS DETAIL */}
+      {/* RIGHT COLUMN: JOBS & STEPS DETAIL OR ARGO CD BROWSER DETAIL */}
       <div className="diff-container">
-        {!selectedRun ? (
+        {leftTab === "argo-apps" ? (
+          <ArgoCdDeployView
+            hasAnyServer={argoConfig.servers.length > 0}
+            serverName={activeBrowserServer?.name ?? null}
+            hasToken={Boolean(activeBrowserToken)}
+            branch={null}
+            mappedAppName={selectedBrowserArgoApp}
+            appDetail={argoDetail}
+            loading={argoLoading}
+            syncing={argoSyncing}
+            error={argoError}
+            ciStatus={null}
+            onRefresh={(hard) => void loadArgoApp(hard, false)}
+            onSync={() => void handleArgoSync()}
+            onOpenConfig={() => setShowArgoConfig(true)}
+          />
+        ) : !selectedRun ? (
           <div className="empty-state">
             Select a workflow run or pipeline on the left to inspect jobs, steps, and controls.
           </div>
@@ -650,7 +1237,152 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
               </div>
             </div>
 
-            <div style={{ flex: 1, overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+            {/* 2-Stage Delivery Bar: 1. CI/CD Pipeline -> 2. Argo CD Deploy */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "8px 12px",
+                borderBottom: "1px solid var(--border)",
+                background: "var(--bg-panel)",
+                flexWrap: "wrap",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setDetailTab("ci")}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                  padding: "5px 10px",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  background:
+                    detailTab === "ci" ? "var(--bg-selected)" : "var(--bg-app)",
+                  color:
+                    detailTab === "ci"
+                      ? "var(--text-selected)"
+                      : "var(--text-primary)",
+                  border: `1px solid ${
+                    detailTab === "ci" ? "var(--accent)" : "var(--border)"
+                  }`,
+                }}
+              >
+                <StatusIcon status={selectedRun.status} size={13} />
+                <span>1. CI/CD</span>
+                <span style={{ opacity: 0.85, fontWeight: 500 }}>
+                  ({selectedRun.status})
+                </span>
+              </button>
+
+              <ArrowRight size={14} color="var(--text-muted)" />
+
+              <button
+                type="button"
+                onClick={() => setDetailTab("argo")}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                  padding: "5px 10px",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  background:
+                    detailTab === "argo" ? "var(--bg-selected)" : "var(--bg-app)",
+                  color:
+                    detailTab === "argo"
+                      ? "var(--text-selected)"
+                      : "var(--text-primary)",
+                  border: `1px solid ${
+                    detailTab === "argo" ? "var(--accent)" : "var(--border)"
+                  }`,
+                }}
+              >
+                {argoDetail ? (
+                  <ArgoHealthIcon health={argoDetail.healthStatus} size={13} />
+                ) : (
+                  <Rocket size={13} color="var(--accent)" />
+                )}
+                <span>
+                  2. Argo CD
+                  {mappedArgoTarget
+                    ? ` · [${mappedArgoTarget.server.name}] ${mappedArgoTarget.appName}`
+                    : ""}
+                </span>
+                {argoDetail ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 500 }}>
+                    <span style={{ color: argoSyncColor(argoDetail.syncStatus) }}>
+                      {argoDetail.syncStatus}
+                    </span>
+                    <span>·</span>
+                    <span style={{ color: argoHealthColor(argoDetail.healthStatus) }}>
+                      {argoDetail.healthStatus}
+                    </span>
+                    {argoDetail.operationFinishedAt && (
+                      <>
+                        <span>·</span>
+                        <span style={{ color: "var(--text-secondary)", fontWeight: 400 }}>
+                          {formatArgoTimeAgo(argoDetail.operationFinishedAt, isVi)}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                ) : (
+                  <span style={{ opacity: 0.75, fontWeight: 400 }}>
+                    {argoConfig.servers.length === 0
+                      ? "(Configure)"
+                      : !mappedArgoTarget
+                      ? "(No mapping)"
+                      : !mappedArgoTarget.token
+                      ? "(Sign in)"
+                      : argoLoading
+                      ? "(Loading…)"
+                      : ""}
+                  </span>
+                )}
+              </button>
+
+              {argoWatching && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: "var(--accent)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    marginLeft: "auto",
+                  }}
+                >
+                  <Loader2 size={11} className="ci-spin" />
+                  <span>Tracking Argo CD (20s)…</span>
+                </span>
+              )}
+            </div>
+
+            {detailTab === "argo" ? (
+              <ArgoCdDeployView
+                hasAnyServer={argoConfig.servers.length > 0}
+                serverName={mappedArgoTarget?.server.name ?? null}
+                hasToken={Boolean(mappedArgoTarget?.token)}
+                branch={activeBranchForArgo}
+                mappedAppName={mappedArgoTarget?.appName ?? null}
+                appDetail={argoDetail}
+                loading={argoLoading}
+                syncing={argoSyncing}
+                error={argoError}
+                ciStatus={selectedRun.status}
+                onRefresh={(hard) => void loadArgoApp(hard, false)}
+                onSync={() => void handleArgoSync()}
+                onOpenConfig={() => setShowArgoConfig(true)}
+              />
+            ) : (
+              <div style={{ flex: 1, overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
               {loadingJobs ? (
                 <SkeletonDetail cards={3} />
               ) : jobs.length === 0 ? (
@@ -751,10 +1483,32 @@ export const PipelinesPane: React.FC<PipelinesPaneProps> = ({ repo, onToast }) =
                   </div>
                 ))
               )}
-            </div>
+              </div>
+            )}
           </>
         )}
       </div>
+
+      {/* ARGO CD CONFIG MODAL */}
+      {showArgoConfig && (
+        <ArgoCdConfigModal
+          repoPath={repo.rootPath}
+          localBranches={localBranches}
+          initialConfig={argoConfig}
+          onClose={() => setShowArgoConfig(false)}
+          onSaved={(nextCfg) => {
+            setArgoConfig(nextCfg);
+            setArgoConfigVersion((v) => v + 1);
+            if (
+              !nextCfg.servers.some((s) => s.id === selectedArgoServerId) &&
+              nextCfg.servers[0]
+            ) {
+              setSelectedArgoServerId(nextCfg.servers[0].id);
+            }
+            onToast("Saved Argo CD configuration.");
+          }}
+        />
+      )}
 
       {/* TOKEN SETTINGS MODAL */}
       {showTokenModal && info && (

@@ -413,3 +413,50 @@ export interface RepoChangedEvent {
   gitMetadataChanged: boolean;
   workingTreeChanged: boolean;
 }
+
+export interface ArgoCdAppSummary {
+  name: string;
+  project: string;
+  namespace: string;
+  syncStatus: string;
+  healthStatus: string;
+  repoUrl: string;
+  targetRevision: string;
+  operationPhase: string;
+  operationFinishedAt: string;
+}
+
+export interface ArgoCdResourceStatus {
+  group: string;
+  kind: string;
+  name: string;
+  namespace: string;
+  status: string;
+  healthStatus: string;
+  healthMessage: string;
+}
+
+export interface ArgoCdAppDetail {
+  name: string;
+  project: string;
+  namespace: string;
+  serverUrl: string;
+  appUrl: string;
+  syncStatus: string;
+  healthStatus: string;
+  healthMessage: string;
+  operationPhase: string;
+  operationMessage: string;
+  operationStartedAt: string;
+  operationFinishedAt: string;
+  revision: string;
+  targetRevision: string;
+  images: string[];
+  resources: ArgoCdResourceStatus[];
+}
+
+export interface ArgoCdCliTokenInfo {
+  found: boolean;
+  serverUrl: string;
+  token: string;
+}

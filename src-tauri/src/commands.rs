@@ -1,5 +1,8 @@
 use std::path::Path;
 
+use source_space_git_engine::argocd::{
+    ArgoCdAppDetail, ArgoCdAppSummary, ArgoCdCliTokenInfo,
+};
 use source_space_git_engine::diff::FileDiff;
 use source_space_git_engine::env::GitEnvironment;
 use source_space_git_engine::error::GitResult;
@@ -1078,5 +1081,70 @@ pub async fn save_git_credentials(
             &username,
             &password,
         )
+        .await
+}
+
+#[tauri::command]
+pub async fn argocd_login(
+    state: State<'_, AppState>,
+    server_url: String,
+    username: String,
+    password: String,
+    insecure: bool,
+) -> GitResult<String> {
+    let engine = state.engine()?;
+    engine
+        .argocd_login(&server_url, &username, &password, insecure)
+        .await
+}
+
+#[tauri::command]
+pub async fn argocd_detect_cli_token(
+    state: State<'_, AppState>,
+    server_url: Option<String>,
+) -> GitResult<ArgoCdCliTokenInfo> {
+    let engine = state.engine()?;
+    engine.argocd_detect_cli_token(server_url.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn argocd_list_applications(
+    state: State<'_, AppState>,
+    server_url: String,
+    token: String,
+    insecure: bool,
+) -> GitResult<Vec<ArgoCdAppSummary>> {
+    let engine = state.engine()?;
+    engine
+        .argocd_list_applications(&server_url, &token, insecure)
+        .await
+}
+
+#[tauri::command]
+pub async fn argocd_get_application(
+    state: State<'_, AppState>,
+    server_url: String,
+    token: String,
+    app_name: String,
+    hard_refresh: bool,
+    insecure: bool,
+) -> GitResult<ArgoCdAppDetail> {
+    let engine = state.engine()?;
+    engine
+        .argocd_get_application(&server_url, &token, &app_name, hard_refresh, insecure)
+        .await
+}
+
+#[tauri::command]
+pub async fn argocd_sync_application(
+    state: State<'_, AppState>,
+    server_url: String,
+    token: String,
+    app_name: String,
+    insecure: bool,
+) -> GitResult<ArgoCdAppDetail> {
+    let engine = state.engine()?;
+    engine
+        .argocd_sync_application(&server_url, &token, &app_name, insecure)
         .await
 }

@@ -3,6 +3,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppUpdateInfo,
+  ArgoCdAppDetail,
+  ArgoCdAppSummary,
+  ArgoCdCliTokenInfo,
   BlameLine,
   CommandLogEntry,
   CommitDetails,
@@ -1133,6 +1136,83 @@ export const gitApi = {
       remoteUrl,
       username,
       password,
+    });
+  },
+
+  async argocdLogin(
+    serverUrl: string,
+    username: string,
+    password: string,
+    insecure: boolean
+  ): Promise<string> {
+    if (!isTauri()) {
+      throw new Error("Argo CD login requires the desktop app.");
+    }
+    return call<string>("argocd_login", {
+      serverUrl,
+      username,
+      password,
+      insecure,
+    });
+  },
+
+  async argocdDetectCliToken(
+    serverUrl?: string | null
+  ): Promise<ArgoCdCliTokenInfo> {
+    if (!isTauri()) {
+      return { found: false, serverUrl: serverUrl ?? "", token: "" };
+    }
+    return call<ArgoCdCliTokenInfo>("argocd_detect_cli_token", {
+      serverUrl: serverUrl ?? null,
+    });
+  },
+
+  async argocdListApplications(
+    serverUrl: string,
+    token: string,
+    insecure: boolean
+  ): Promise<ArgoCdAppSummary[]> {
+    if (!isTauri()) return [];
+    return call<ArgoCdAppSummary[]>("argocd_list_applications", {
+      serverUrl,
+      token,
+      insecure,
+    });
+  },
+
+  async argocdGetApplication(
+    serverUrl: string,
+    token: string,
+    appName: string,
+    hardRefresh: boolean,
+    insecure: boolean
+  ): Promise<ArgoCdAppDetail> {
+    if (!isTauri()) {
+      throw new Error("Argo CD tracking requires the desktop app.");
+    }
+    return call<ArgoCdAppDetail>("argocd_get_application", {
+      serverUrl,
+      token,
+      appName,
+      hardRefresh,
+      insecure,
+    });
+  },
+
+  async argocdSyncApplication(
+    serverUrl: string,
+    token: string,
+    appName: string,
+    insecure: boolean
+  ): Promise<ArgoCdAppDetail> {
+    if (!isTauri()) {
+      throw new Error("Argo CD sync requires the desktop app.");
+    }
+    return call<ArgoCdAppDetail>("argocd_sync_application", {
+      serverUrl,
+      token,
+      appName,
+      insecure,
     });
   },
 

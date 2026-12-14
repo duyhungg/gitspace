@@ -869,7 +869,8 @@ textarea {
   }
 }
 
-.ci-spin {
+.ci-spin,
+.spin {
   animation: ciSpin 1s linear infinite;
 }
 

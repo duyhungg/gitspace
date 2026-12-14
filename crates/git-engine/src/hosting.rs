@@ -992,7 +992,12 @@ pub async fn list_pipeline_runs_api(
                                 status: normalize_ci_status(raw_status, None),
                                 branch,
                                 short_sha: sha.chars().take(7).collect(),
-                                actor: String::new(),
+                                actor: p
+                                    .pointer("/user/name")
+                                    .and_then(|x| x.as_str())
+                                    .or_else(|| p.pointer("/user/username").and_then(|x| x.as_str()))
+                                    .unwrap_or("")
+                                    .to_string(),
                                 event: source,
                                 html_url: p
                                     .get("web_url")

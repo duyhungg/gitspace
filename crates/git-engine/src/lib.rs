@@ -1,3 +1,4 @@
+pub mod argocd;
 pub mod diff;
 pub mod env;
 pub mod error;
@@ -17,6 +18,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::argocd::{
+    argocd_detect_cli_token, argocd_get_application_api, argocd_list_applications_api,
+    argocd_login_api, argocd_sync_application_api, ArgoCdAppDetail, ArgoCdAppSummary,
+    ArgoCdCliTokenInfo,
+};
 use crate::diff::{
     build_partial_hunk_patch, parse_unified_diff, DiffHunk, DiffLine, DiffLineKind, FileDiff,
 };
@@ -1543,7 +1549,48 @@ impl GitEngine {
         token: Option<&str>,
     ) -> GitResult<Vec<PipelineRunSummary>> {
         let info = self.detect_hosting_provider(repo_root).await?;
-        list_pipeline_runs_api(&info, branch_filter, token).await
+        let mut runs = list_pipeline_runs_api(&info, branch_filter, token).await?;
+
+        // GitLab's lightweight `/pipelines` list endpoint often omits `user`.
+        // Enrich missing `actor` names from local Git commit metadata in one fast call.
+        if runs.iter().any(|r| r.actor.is_empty() && !r.short_sha.is_empty()) {
+            if let Ok(out) = self
+                .runner
+                .exec(
+                    Some(repo_root),
+                    ["log", "--all", "-n", "300", "--format=%H\t%an"],
+                    CommandOptions {
+                        read_only: true,
+                        allowed_exit_codes: vec![0, 128],
+                        ..CommandOptions::default()
+                    },
+                )
+                .await
+            {
+                let mut author_by_short: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
+                for line in out.stdout_lossy().lines() {
+                    if let Some((full_sha, author)) = line.split_once('\t') {
+                        let short: String = full_sha.trim().chars().take(7).collect();
+                        let clean_author = author.trim();
+                        if !short.is_empty() && !clean_author.is_empty() {
+                            author_by_short
+                                .entry(short)
+                                .or_insert_with(|| clean_author.to_string());
+                        }
+                    }
+                }
+                for run in &mut runs {
+                    if run.actor.is_empty() {
+                        if let Some(author) = author_by_short.get(&run.short_sha) {
+                            run.actor = author.clone();
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(runs)
     }
 
     pub async fn get_pipeline_jobs(
@@ -2713,6 +2760,57 @@ impl GitEngine {
             .await?;
 
         Ok(())
+    }
+
+    // =========================================================================
+    // Argo CD Delivery Tracking
+    // =========================================================================
+
+    pub async fn argocd_login(
+        &self,
+        server_url: &str,
+        username: &str,
+        password: &str,
+        insecure: bool,
+    ) -> GitResult<String> {
+        argocd_login_api(server_url, username, password, insecure).await
+    }
+
+    pub async fn argocd_detect_cli_token(
+        &self,
+        server_url: Option<&str>,
+    ) -> GitResult<ArgoCdCliTokenInfo> {
+        argocd_detect_cli_token(server_url).await
+    }
+
+    pub async fn argocd_list_applications(
+        &self,
+        server_url: &str,
+        token: &str,
+        insecure: bool,
+    ) -> GitResult<Vec<ArgoCdAppSummary>> {
+        argocd_list_applications_api(server_url, token, insecure).await
+    }
+
+    pub async fn argocd_get_application(
+        &self,
+        server_url: &str,
+        token: &str,
+        app_name: &str,
+        hard_refresh: bool,
+        insecure: bool,
+    ) -> GitResult<ArgoCdAppDetail> {
+        argocd_get_application_api(server_url, token, app_name, hard_refresh, insecure).await
+    }
+
+    pub async fn argocd_sync_application(
+        &self,
+        server_url: &str,
+        token: &str,
+        app_name: &str,
+        insecure: bool,
+    ) -> GitResult<ArgoCdAppDetail> {
+        argocd_sync_application_api(server_url, token, app_name, insecure).await
     }
 }
 
