@@ -1121,6 +1121,21 @@ export const gitApi = {
     await call("open_external_url", { url });
   },
 
+  async saveGitCredentials(
+    repoPath: string | null,
+    remoteUrl: string,
+    username: string,
+    password: string
+  ): Promise<void> {
+    if (!isTauri()) return;
+    await call("save_git_credentials", {
+      repoPath: repoPath ?? null,
+      remoteUrl,
+      username,
+      password,
+    });
+  },
+
   async checkLatestUpdate(
     currentVersion: string,
     platform: string

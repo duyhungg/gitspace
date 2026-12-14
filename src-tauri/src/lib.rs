@@ -86,6 +86,7 @@ pub fn run() {
             commands::open_in_terminal,
             commands::open_in_editor,
             commands::open_external_url,
+            commands::save_git_credentials,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Git Space Tauri application");

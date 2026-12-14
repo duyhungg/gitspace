@@ -1061,3 +1061,22 @@ pub async fn open_external_url(
     let engine = state.engine()?;
     engine.open_external_url(&url)
 }
+
+#[tauri::command]
+pub async fn save_git_credentials(
+    state: State<'_, AppState>,
+    repo_path: Option<String>,
+    remote_url: String,
+    username: String,
+    password: String,
+) -> GitResult<()> {
+    let engine = state.engine()?;
+    engine
+        .save_git_credentials(
+            repo_path.as_deref().map(Path::new),
+            &remote_url,
+            &username,
+            &password,
+        )
+        .await
+}

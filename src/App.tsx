@@ -14,6 +14,11 @@ import {
 } from "./components/ActionModals";
 import { CommitGraphCanvas } from "./components/CommitGraphCanvas";
 import { DiffViewer, type DiffDisplayMode } from "./components/DiffViewer";
+import {
+  extractAuthFailureInfo,
+  GitAuthModal,
+  type GitAuthFailureInfo,
+} from "./components/GitAuthModal";
 import { GitConsoleDrawer } from "./components/GitConsoleDrawer";
 import { SkeletonDetail } from "./components/LoadingSkeleton";
 import { Sidebar } from "./components/Sidebar";
@@ -220,6 +225,12 @@ export const App: React.FC = () => {
   const [stashDiffs, setStashDiffs] = useState<FileDiff[]>([]);
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [authPrompt, setAuthPrompt] = useState<{
+    info: GitAuthFailureInfo;
+    errorMessage: string;
+    repoPath: string | null;
+    retryTask: () => Promise<void>;
+  } | null>(null);
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [commandLog, setCommandLog] = useState<CommandLogEntry[]>([]);
 
@@ -564,7 +575,22 @@ export const App: React.FC = () => {
         void refreshCommandLog();
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      const fallbackUrl =
+        activeRepo?.remotes?.[0]?.fetchUrl ||
+        activeRepo?.remotes?.[0]?.pushUrl ||
+        null;
+      const authInfo = extractAuthFailureInfo(message, fallbackUrl);
+      if (authInfo) {
+        setAuthPrompt({
+          info: authInfo,
+          errorMessage: message,
+          repoPath: activeRepo?.rootPath ?? null,
+          retryTask: () => runAction(task, label),
+        });
+      } else {
+        setErrorBanner(message);
+      }
       if (consoleOpen) {
         void refreshCommandLog();
       }
@@ -2255,6 +2281,23 @@ export const App: React.FC = () => {
         />
       )}
       </Suspense>
+
+      {authPrompt && (
+        <GitAuthModal
+          info={authPrompt.info}
+          errorMessage={authPrompt.errorMessage}
+          repoPath={authPrompt.repoPath}
+          onClose={() => setAuthPrompt(null)}
+          onSavedAndRetry={() => {
+            const retry = authPrompt.retryTask;
+            setAuthPrompt(null);
+            showToast(
+              `Saved credentials for ${authPrompt.info.host}. Retrying…`
+            );
+            void retry();
+          }}
+        />
+      )}
 
       <ToastStack
         toasts={toasts}

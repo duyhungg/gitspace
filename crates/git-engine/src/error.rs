@@ -22,6 +22,9 @@ pub enum GitError {
     #[error("Failed to parse Git output: {0}")]
     ParseError(String),
 
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
+
     #[error("I/O error while executing Git: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -44,6 +47,7 @@ impl Serialize for GitError {
             GitError::Timeout { .. } => "TIMEOUT",
             GitError::CommandFailed { .. } => "COMMAND_FAILED",
             GitError::ParseError(_) => "PARSE_ERROR",
+            GitError::InvalidInput(_) => "INVALID_INPUT",
             GitError::Io(_) => "IO_ERROR",
         };
 

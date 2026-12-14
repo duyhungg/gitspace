@@ -958,10 +958,15 @@ impl GitEngine {
                         let existing = runner
                             .exec(
                                 Some(&root),
-                                ["show-ref", "--verify", &format!("refs/heads/{}", local_name)],
+                                [
+                                    "show-ref",
+                                    "--verify",
+                                    "--quiet",
+                                    &format!("refs/heads/{}", local_name),
+                                ],
                                 CommandOptions {
                                     read_only: true,
-                                    allowed_exit_codes: vec![0, 1],
+                                    allowed_exit_codes: vec![0, 1, 128],
                                     ..CommandOptions::default()
                                 },
                             )
@@ -1202,7 +1207,7 @@ impl GitEngine {
                         ["show-ref", "--verify", "--quiet", &dev_ref],
                         CommandOptions {
                             read_only: true,
-                            allowed_exit_codes: vec![0, 1],
+                            allowed_exit_codes: vec![0, 1, 128],
                             ..CommandOptions::default()
                         },
                     )
@@ -1215,7 +1220,7 @@ impl GitEngine {
                             ["show-ref", "--verify", "--quiet", &main_ref],
                             CommandOptions {
                                 read_only: true,
-                                allowed_exit_codes: vec![0, 1],
+                                allowed_exit_codes: vec![0, 1, 128],
                                 ..CommandOptions::default()
                             },
                         )
@@ -2599,6 +2604,115 @@ impl GitEngine {
 
     pub fn open_external_url(&self, url: &str) -> GitResult<()> {
         open_external_https_url(url)
+    }
+
+    /// Erase stale HTTPS credentials for `remote_url` and store fresh
+    /// credentials into the system Git credential helper (macOS Keychain /
+    /// Windows Credential Manager / configured helper).
+    pub async fn save_git_credentials(
+        &self,
+        repo_root: Option<&Path>,
+        remote_url: &str,
+        username: &str,
+        password: &str,
+    ) -> GitResult<()> {
+        let trimmed_url = remote_url.trim();
+        let trimmed_user = username.trim();
+        let trimmed_pass = password.trim();
+
+        if trimmed_user.is_empty() || trimmed_pass.is_empty() {
+            return Err(GitError::InvalidInput(
+                "Username and token/password are required.".into(),
+            ));
+        }
+
+        let (protocol, rest) = trimmed_url.split_once("://").ok_or_else(|| {
+            GitError::InvalidInput("Remote URL must be an HTTP(S) URL.".into())
+        })?;
+        let protocol_lower = protocol.to_ascii_lowercase();
+        if protocol_lower != "https" && protocol_lower != "http" {
+            return Err(GitError::InvalidInput(
+                "Only HTTP/HTTPS remotes use username & token credentials.".into(),
+            ));
+        }
+
+        let host_part = rest.split('/').next().unwrap_or("").trim();
+        let host = host_part
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(host_part)
+            .trim();
+        if host.is_empty() {
+            return Err(GitError::InvalidInput(
+                "Could not determine host from remote URL.".into(),
+            ));
+        }
+
+        let helper_check = self
+            .runner
+            .exec(
+                repo_root,
+                ["config", "--get", "credential.helper"],
+                CommandOptions {
+                    read_only: true,
+                    allowed_exit_codes: vec![0, 1],
+                    ..CommandOptions::default()
+                },
+            )
+            .await?;
+        if helper_check.status_code != Some(0) || helper_check.stdout_lossy().trim().is_empty() {
+            #[cfg(target_os = "macos")]
+            let default_helper = "osxkeychain";
+            #[cfg(target_os = "windows")]
+            let default_helper = "manager";
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let default_helper = "store";
+
+            let _ = self
+                .runner
+                .exec(
+                    None,
+                    ["config", "--global", "credential.helper", default_helper],
+                    CommandOptions {
+                        allowed_exit_codes: vec![0, 1],
+                        ..CommandOptions::default()
+                    },
+                )
+                .await;
+        }
+
+        // 1. Erase stale credentials for this protocol + host (best-effort)
+        let reject_payload = format!("protocol={}\nhost={}\n\n", protocol_lower, host);
+        let _ = self
+            .runner
+            .exec(
+                repo_root,
+                ["credential", "reject"],
+                CommandOptions {
+                    stdin_payload: Some(reject_payload.into_bytes()),
+                    allowed_exit_codes: vec![0, 1, 128],
+                    ..CommandOptions::default()
+                },
+            )
+            .await;
+
+        // 2. Store fresh credentials via `git credential approve` (via stdin, never CLI args)
+        let approve_payload = format!(
+            "protocol={}\nhost={}\nusername={}\npassword={}\n\n",
+            protocol_lower, host, trimmed_user, trimmed_pass
+        );
+        self.runner
+            .exec(
+                repo_root,
+                ["credential", "approve"],
+                CommandOptions {
+                    stdin_payload: Some(approve_payload.into_bytes()),
+                    ..CommandOptions::default()
+                },
+            )
+            .await?;
+
+        Ok(())
     }
 }
 
