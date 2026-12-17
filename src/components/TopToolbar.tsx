@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
   ChevronDown,
+  Clock,
   Code2,
   Command,
   DownloadCloud,
@@ -18,8 +20,10 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Sparkles,
+  Star,
   Sun,
   Tag,
   Terminal,
@@ -72,6 +76,7 @@ interface TopToolbarProps {
   onOpenSettingsModal: () => void;
   onOpenCommandPalette: () => void;
   onToggleConsole: () => void;
+  onCheckoutBranch: (branchName: string, isRemote: boolean) => void;
 }
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
@@ -104,12 +109,151 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenSettingsModal,
   onOpenCommandPalette,
   onToggleConsole,
+  onCheckoutBranch,
 }) => {
-  const { locale, theme, t, toggleLocale, toggleTheme } = usePreferences();
+  const { theme, t, toggleTheme } = usePreferences();
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement | null>(null);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [branchSearch, setBranchSearch] = useState("");
+  const branchMenuRef = useRef<HTMLDivElement | null>(null);
   const activeRepo =
     repositories.find((r) => r.rootPath === activeRepoPath) ?? null;
+
+  const currentBranchName = activeRepo?.status.branch.head || "";
+
+  const pinnedStorageKey = activeRepo
+    ? `gitspace.pinnedBranches.${activeRepo.rootPath}`
+    : null;
+  const recentStorageKey = activeRepo
+    ? `gitspace.recentBranches.${activeRepo.rootPath}`
+    : null;
+
+  const [pinnedBranches, setPinnedBranches] = useState<string[]>([]);
+  const [recentBranches, setRecentBranches] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!pinnedStorageKey || !recentStorageKey) {
+      setPinnedBranches([]);
+      setRecentBranches([]);
+      return;
+    }
+    try {
+      const pRaw = localStorage.getItem(pinnedStorageKey);
+      const pArr = pRaw ? (JSON.parse(pRaw) as unknown) : [];
+      setPinnedBranches(
+        Array.isArray(pArr)
+          ? pArr.filter((x): x is string => typeof x === "string")
+          : []
+      );
+    } catch {
+      setPinnedBranches([]);
+    }
+    try {
+      const rRaw = localStorage.getItem(recentStorageKey);
+      const rArr = rRaw ? (JSON.parse(rRaw) as unknown) : [];
+      setRecentBranches(
+        Array.isArray(rArr)
+          ? rArr.filter((x): x is string => typeof x === "string")
+          : []
+      );
+    } catch {
+      setRecentBranches([]);
+    }
+  }, [pinnedStorageKey, recentStorageKey]);
+
+  // Automatically record current branch in Recent Branches whenever HEAD changes
+  useEffect(() => {
+    if (!recentStorageKey || !currentBranchName) return;
+    setRecentBranches((prev) => {
+      if (prev[0] === currentBranchName) return prev;
+      const next = [
+        currentBranchName,
+        ...prev.filter((b) => b !== currentBranchName),
+      ].slice(0, 7);
+      try {
+        localStorage.setItem(recentStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [recentStorageKey, currentBranchName]);
+
+  const togglePinBranch = (name: string) => {
+    if (!pinnedStorageKey) return;
+    setPinnedBranches((prev) => {
+      const exists = prev.includes(name);
+      const next = exists ? prev.filter((b) => b !== name) : [name, ...prev];
+      try {
+        localStorage.setItem(pinnedStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!branchMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (
+        branchMenuRef.current &&
+        !branchMenuRef.current.contains(e.target as Node)
+      ) {
+        setBranchMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setBranchMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onEsc);
+    };
+  }, [branchMenuOpen]);
+
+  const { localBranchSet, pinnedItems, recentItems, otherLocalItems, matchingRemoteItems } =
+    useMemo(() => {
+      const branches = activeRepo?.branches ?? [];
+      const locals = branches.filter((b) => !b.isRemote);
+      const remotes = branches.filter((b) => b.isRemote);
+      const localSet = new Set(locals.map((b) => b.name));
+      const q = branchSearch.trim().toLowerCase();
+
+      const matches = (name: string) => !q || name.toLowerCase().includes(q);
+
+      const pinned = pinnedBranches
+        .filter((name) => localSet.has(name) && matches(name))
+        .map((name) => locals.find((b) => b.name === name)!)
+        .filter(Boolean);
+      const pinnedSet = new Set(pinned.map((b) => b.name));
+
+      const recent = recentBranches
+        .filter(
+          (name) => localSet.has(name) && !pinnedSet.has(name) && matches(name)
+        )
+        .map((name) => locals.find((b) => b.name === name)!)
+        .filter(Boolean);
+      const shownSet = new Set([...pinnedSet, ...recent.map((b) => b.name)]);
+
+      const others = locals.filter(
+        (b) => !shownSet.has(b.name) && matches(b.name)
+      );
+      const remoteMatches = q
+        ? remotes.filter((b) => matches(b.name)).slice(0, 12)
+        : [];
+
+      return {
+        localBranchSet: localSet,
+        pinnedItems: pinned,
+        recentItems: recent,
+        otherLocalItems: others,
+        matchingRemoteItems: remoteMatches,
+      };
+    }, [activeRepo?.branches, pinnedBranches, recentBranches, branchSearch]);
 
   useEffect(() => {
     if (!toolsOpen) return;
@@ -211,15 +355,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               </span>
             </button>
           )}
-
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={toggleLocale}
-            title="Switch Vietnamese / English"
-          >
-            {locale.toUpperCase()}
-          </button>
 
           <button
             type="button"
@@ -421,8 +556,387 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           )}
         </div>
 
-        {/* Right: OS Launchers + Utilities */}
+        {/* Right: Quick Branch Switcher + OS Launchers + Utilities */}
         <div className="toolbar-group">
+          {activeRepo && (
+            <div className="tb-dropdown-wrap" ref={branchMenuRef}>
+              <button
+                type="button"
+                className={`tb-btn ${branchMenuOpen ? "tb-btn-active" : ""}`}
+                disabled={isBusy}
+                onClick={() => {
+                  setBranchSearch("");
+                  setBranchMenuOpen((v) => !v);
+                }}
+                title={`Quick Branch Switcher (${currentBranchName || "detached HEAD"})`}
+                style={{ maxWidth: 200 }}
+              >
+                <GitBranch size={13} color="var(--green)" style={{ flexShrink: 0 }} />
+                <span
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 11.5,
+                  }}
+                >
+                  {currentBranchName || "HEAD"}
+                </span>
+                <ChevronDown size={11} style={{ opacity: 0.7, flexShrink: 0 }} />
+              </button>
+
+              {branchMenuOpen && (
+                <div
+                  className="tb-dropdown-menu"
+                  style={{
+                    right: 0,
+                    left: "auto",
+                    width: 300,
+                    maxHeight: 420,
+                    display: "flex",
+                    flexDirection: "column",
+                    padding: 0,
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: 7,
+                      borderBottom: "1px solid var(--border)",
+                      position: "relative",
+                    }}
+                  >
+                    <Search
+                      size={12}
+                      color="var(--text-muted)"
+                      style={{
+                        position: "absolute",
+                        left: 15,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                      }}
+                    />
+                    <input
+                      className="input"
+                      autoFocus
+                      style={{
+                        width: "100%",
+                        paddingLeft: 26,
+                        height: 26,
+                        fontSize: 11.5,
+                      }}
+                      placeholder="Filter or switch branch…"
+                      value={branchSearch}
+                      onChange={(e) => setBranchSearch(e.target.value)}
+                    />
+                  </div>
+
+                  <div style={{ flex: 1, overflowY: "auto", padding: "4px 4px" }}>
+                    {pinnedItems.length > 0 && (
+                      <>
+                        <div
+                          style={{
+                            padding: "4px 8px 2px",
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            color: "var(--text-muted)",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          <Star size={10} color="var(--amber)" />
+                          <span>Pinned</span>
+                        </div>
+                        {pinnedItems.map((b) => (
+                          <div
+                            key={`pin-${b.name}`}
+                            className="tb-dropdown-item"
+                            style={{
+                              justifyContent: "space-between",
+                              padding: "5px 8px",
+                              cursor: "pointer",
+                            }}
+                            onClick={() => {
+                              setBranchMenuOpen(false);
+                              if (!b.isCurrent) onCheckoutBranch(b.name, false);
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                minWidth: 0,
+                                overflow: "hidden",
+                              }}
+                            >
+                              {b.isCurrent ? (
+                                <Check size={12} color="var(--green)" style={{ flexShrink: 0 }} />
+                              ) : (
+                                <GitBranch size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                              )}
+                              <span
+                                style={{
+                                  fontFamily: "var(--font-mono)",
+                                  fontSize: 11.5,
+                                  fontWeight: b.isCurrent ? 700 : 500,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                                title={b.name}
+                              >
+                                {b.name}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-icon"
+                              style={{ border: "none", background: "transparent" }}
+                              title="Unpin branch"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                togglePinBranch(b.name);
+                              }}
+                            >
+                              <Star size={11} color="var(--amber)" fill="var(--amber)" />
+                            </button>
+                          </div>
+                        ))}
+                      </>
+                    )}
+
+                    {recentItems.length > 0 && (
+                      <>
+                        <div
+                          style={{
+                            padding: "6px 8px 2px",
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            color: "var(--text-muted)",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          <Clock size={10} />
+                          <span>Recent</span>
+                        </div>
+                        {recentItems.map((b) => (
+                          <div
+                            key={`rec-${b.name}`}
+                            className="tb-dropdown-item"
+                            style={{
+                              justifyContent: "space-between",
+                              padding: "5px 8px",
+                              cursor: "pointer",
+                            }}
+                            onClick={() => {
+                              setBranchMenuOpen(false);
+                              if (!b.isCurrent) onCheckoutBranch(b.name, false);
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                minWidth: 0,
+                                overflow: "hidden",
+                              }}
+                            >
+                              {b.isCurrent ? (
+                                <Check size={12} color="var(--green)" style={{ flexShrink: 0 }} />
+                              ) : (
+                                <GitBranch size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                              )}
+                              <span
+                                style={{
+                                  fontFamily: "var(--font-mono)",
+                                  fontSize: 11.5,
+                                  fontWeight: b.isCurrent ? 700 : 500,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                                title={b.name}
+                              >
+                                {b.name}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-icon"
+                              style={{ border: "none", background: "transparent", opacity: 0.65 }}
+                              title="Pin branch"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                togglePinBranch(b.name);
+                              }}
+                            >
+                              <Star size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </>
+                    )}
+
+                    {otherLocalItems.length > 0 && (
+                      <>
+                        <div
+                          style={{
+                            padding: "6px 8px 2px",
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          Local Branches ({localBranchSet.size})
+                        </div>
+                        {otherLocalItems.map((b) => (
+                          <div
+                            key={`loc-${b.name}`}
+                            className="tb-dropdown-item"
+                            style={{
+                              justifyContent: "space-between",
+                              padding: "5px 8px",
+                              cursor: "pointer",
+                            }}
+                            onClick={() => {
+                              setBranchMenuOpen(false);
+                              if (!b.isCurrent) onCheckoutBranch(b.name, false);
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                minWidth: 0,
+                                overflow: "hidden",
+                              }}
+                            >
+                              <GitBranch size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                              <span
+                                style={{
+                                  fontFamily: "var(--font-mono)",
+                                  fontSize: 11.5,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                                title={b.name}
+                              >
+                                {b.name}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-icon"
+                              style={{ border: "none", background: "transparent", opacity: 0.55 }}
+                              title="Pin branch"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                togglePinBranch(b.name);
+                              }}
+                            >
+                              <Star size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </>
+                    )}
+
+                    {matchingRemoteItems.length > 0 && (
+                      <>
+                        <div
+                          style={{
+                            padding: "6px 8px 2px",
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          Remote Branches
+                        </div>
+                        {matchingRemoteItems.map((b) => (
+                          <div
+                            key={`rem-${b.name}`}
+                            className="tb-dropdown-item"
+                            style={{ padding: "5px 8px", cursor: "pointer" }}
+                            onClick={() => {
+                              setBranchMenuOpen(false);
+                              onCheckoutBranch(b.name, true);
+                            }}
+                          >
+                            <GitBranch size={12} color="var(--purple)" style={{ flexShrink: 0 }} />
+                            <span
+                              style={{
+                                fontFamily: "var(--font-mono)",
+                                fontSize: 11.5,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                              title={b.name}
+                            >
+                              {b.name}
+                            </span>
+                          </div>
+                        ))}
+                      </>
+                    )}
+
+                    {pinnedItems.length === 0 &&
+                      recentItems.length === 0 &&
+                      otherLocalItems.length === 0 &&
+                      matchingRemoteItems.length === 0 && (
+                        <div
+                          style={{
+                            padding: 12,
+                            textAlign: "center",
+                            fontSize: 11.5,
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          No matching branches.
+                        </div>
+                      )}
+                  </div>
+
+                  <div
+                    style={{
+                      padding: 5,
+                      borderTop: "1px solid var(--border)",
+                      background: "var(--bg-panel)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="tb-dropdown-item"
+                      style={{ width: "100%", padding: "5px 8px" }}
+                      onClick={() => {
+                        setBranchMenuOpen(false);
+                        onOpenBranchModal();
+                      }}
+                    >
+                      <Plus size={12} color="var(--accent)" />
+                      <span style={{ fontWeight: 600 }}>Create New Branch…</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeRepo && <span className="toolbar-divider" />}
+
           {/* External OS Tools: sleek icon-only ghost buttons */}
           <button
             type="button"

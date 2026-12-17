@@ -2102,14 +2102,15 @@ textarea {
 
 /* Drag Resizer Handle */
 .col-resizer {
-  width: 4px;
+  width: 5px;
   cursor: col-resize;
   background: transparent;
   transition: background 0.12s ease;
   flex-shrink: 0;
 }
 
-.col-resizer:hover {
+.col-resizer:hover,
+.col-resizer:active {
   background: var(--accent);
 }
 

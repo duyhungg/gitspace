@@ -95,11 +95,47 @@ import type {
 } from "./types/git";
 
 const STORAGE_RECENT_REPOS = "gitspace.recentRepos";
+const STORAGE_SESSION = "gitspace.session.v1";
 const STORAGE_VIEW_MODE = "gitspace.viewMode";
 const STORAGE_DIFF_MODE = "gitspace.diffMode";
 const STORAGE_SIDEBAR_WIDTH = "gitspace.sidebarWidth";
 const STORAGE_SMART_SPLIT = "gitspace.smartSplitPct";
+const STORAGE_SMART_STAGE_WIDTH = "gitspace.smartStageWidth";
 const GRAPH_PAGE_SIZE = 300;
+
+interface SavedWorkspaceSession {
+  openPaths: string[];
+  activePath: string | null;
+}
+
+function loadSavedSession(): SavedWorkspaceSession {
+  try {
+    const raw = localStorage.getItem(STORAGE_SESSION);
+    if (!raw) return { openPaths: [], activePath: null };
+    const parsed = JSON.parse(raw) as Partial<SavedWorkspaceSession>;
+    const openPaths = Array.isArray(parsed.openPaths)
+      ? parsed.openPaths.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : [];
+    const activePath =
+      typeof parsed.activePath === "string" && openPaths.includes(parsed.activePath)
+        ? parsed.activePath
+        : openPaths[0] ?? null;
+    return { openPaths, activePath };
+  } catch {
+    return { openPaths: [], activePath: null };
+  }
+}
+
+function saveWorkspaceSession(openPaths: string[], activePath: string | null) {
+  try {
+    localStorage.setItem(
+      STORAGE_SESSION,
+      JSON.stringify({ openPaths, activePath })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadRecentRepos(): string[] {
   try {
@@ -117,7 +153,7 @@ function saveRecentRepos(paths: string[]) {
   try {
     localStorage.setItem(
       STORAGE_RECENT_REPOS,
-      JSON.stringify(paths.slice(0, 12))
+      JSON.stringify(paths.slice(0, 20))
     );
   } catch {
     // Ignore
@@ -144,7 +180,7 @@ type ActiveModal =
   | { kind: "irebase"; baseOid: string; commits: RebaseCommitEntry[] };
 
 export const App: React.FC = () => {
-  const { t, toggleLocale, toggleTheme } = usePreferences();
+  const { t, toggleTheme } = usePreferences();
   const [gitEnv, setGitEnv] = useState<GitEnvironment | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [repositories, setRepositories] = useState<RepositorySummary[]>([]);
@@ -152,6 +188,10 @@ export const App: React.FC = () => {
     loadRecentRepos()
   );
   const [activeRepoPath, setActiveRepoPath] = useState<string | null>(null);
+  const sessionRestoredRef = useRef(false);
+  const [restoringSession, setRestoringSession] = useState<boolean>(
+    () => loadSavedSession().openPaths.length > 0
+  );
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem(STORAGE_SIDEBAR_WIDTH));
@@ -164,6 +204,44 @@ export const App: React.FC = () => {
     return saved >= 20 && saved <= 80 ? saved : 46;
   });
   const smartRightColRef = useRef<HTMLDivElement | null>(null);
+
+  const [smartStageWidth, setSmartStageWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(STORAGE_SMART_STAGE_WIDTH));
+    return saved >= 240 && saved <= 700 ? saved : 340;
+  });
+  const smartStageWidthRef = useRef(smartStageWidth);
+  smartStageWidthRef.current = smartStageWidth;
+
+  const handleStartResizeSmartStage = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = smartStageWidthRef.current;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(240, Math.min(700, startWidth + (ev.clientX - startX)));
+      setSmartStageWidth(next);
+    };
+
+    const onUp = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      try {
+        localStorage.setItem(
+          STORAGE_SMART_STAGE_WIDTH,
+          String(smartStageWidthRef.current)
+        );
+      } catch {
+        // Ignore
+      }
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const startSmartSplitResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -311,7 +389,7 @@ export const App: React.FC = () => {
     setRecentRepos((prev) => {
       const next = [rootPath, ...prev.filter((p) => p !== rootPath)].slice(
         0,
-        12
+        20
       );
       saveRecentRepos(next);
       return next;
@@ -466,6 +544,97 @@ export const App: React.FC = () => {
       // Ignore
     }
   }, [diffDisplayMode]);
+
+  // Restore previously open repository tabs on startup (active tab first for instant launch)
+  useEffect(() => {
+    let cancelled = false;
+    const saved = loadSavedSession();
+    if (saved.openPaths.length === 0) {
+      sessionRestoredRef.current = true;
+      setRestoringSession(false);
+      return;
+    }
+
+    void (async () => {
+      try {
+        const primaryPath = saved.activePath ?? saved.openPaths[0];
+        const otherPaths = saved.openPaths.filter((p) => p !== primaryPath);
+
+        // 1. Open active tab first so UI is immediately interactive
+        try {
+          const [summary, graph] = await Promise.all([
+            gitApi.openRepository(primaryPath),
+            gitApi.getCommitGraph(primaryPath, { limit: GRAPH_PAGE_SIZE }),
+          ]);
+          if (!cancelled) {
+            upsertRepositorySummary(summary);
+            setCommitsByRepo((prev) => ({ ...prev, [summary.rootPath]: graph }));
+            setGraphLimitByRepo((prev) => ({
+              ...prev,
+              [summary.rootPath]: GRAPH_PAGE_SIZE,
+            }));
+            setActiveRepoPath(summary.rootPath);
+            recordRecentRepo(summary.rootPath);
+          }
+        } catch {
+          // Primary folder may have been deleted or moved; continue with others
+        } finally {
+          if (!cancelled) {
+            setRestoringSession(false);
+          }
+        }
+
+        // 2. Restore remaining open tabs silently in the background
+        if (!cancelled && otherPaths.length > 0) {
+          const results = await Promise.allSettled(
+            otherPaths.map(async (p) => {
+              const [summary, graph] = await Promise.all([
+                gitApi.openRepository(p),
+                gitApi.getCommitGraph(p, { limit: GRAPH_PAGE_SIZE }),
+              ]);
+              return { summary, graph };
+            })
+          );
+          if (!cancelled) {
+            for (const res of results) {
+              if (res.status === "fulfilled") {
+                const { summary, graph } = res.value;
+                upsertRepositorySummary(summary);
+                setCommitsByRepo((prev) => ({
+                  ...prev,
+                  [summary.rootPath]: graph,
+                }));
+                setGraphLimitByRepo((prev) => ({
+                  ...prev,
+                  [summary.rootPath]: GRAPH_PAGE_SIZE,
+                }));
+                setActiveRepoPath((cur) => cur ?? summary.rootPath);
+                recordRecentRepo(summary.rootPath);
+              }
+            }
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          sessionRestoredRef.current = true;
+          setRestoringSession(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [upsertRepositorySummary, recordRecentRepo]);
+
+  // Persist open repository tabs & active tab whenever they change
+  useEffect(() => {
+    if (!sessionRestoredRef.current) return;
+    saveWorkspaceSession(
+      repositories.map((r) => r.rootPath),
+      activeRepoPath
+    );
+  }, [repositories, activeRepoPath]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -748,11 +917,6 @@ export const App: React.FC = () => {
         run: toggleTheme,
       },
       {
-        id: "locale-toggle",
-        label: "Switch Language (Vietnamese ↔ English)",
-        run: toggleLocale,
-      },
-      {
         id: "console-toggle",
         label: "Toggle Git Command Output Log",
         run: () => {
@@ -880,7 +1044,6 @@ export const App: React.FC = () => {
     refreshCommandLog,
     refreshRepo,
     showToast,
-    toggleLocale,
     toggleTheme,
   ]);
 
@@ -960,6 +1123,14 @@ export const App: React.FC = () => {
             return next;
           });
         }}
+        onCheckoutBranch={(branchName, isRemote) => {
+          if (!activeRepo) return;
+          void runAction(async () => {
+            await gitApi.checkoutRef(activeRepo.rootPath, branchName, isRemote);
+            await refreshRepo(activeRepo.rootPath);
+            showToast(`Switched to ${branchName}`);
+          }, `Switching to ${branchName}…`);
+        }}
       />
 
       <div className="global-progress-track">
@@ -1032,28 +1203,36 @@ export const App: React.FC = () => {
           >
             Git Space v{APP_VERSION}
           </div>
-          <div style={{ maxWidth: 490, lineHeight: 1.55 }}>
-            {t.welcomeSubtitle}
-          </div>
+          {restoringSession ? (
+            <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+              Restoring your open repositories…
+            </div>
+          ) : (
+            <>
+              <div style={{ maxWidth: 490, lineHeight: 1.55 }}>
+                {t.welcomeSubtitle}
+              </div>
 
-          <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void handleOpenRepoDialog()}
-            >
-              <FolderOpen size={14} />
-              <span>{t.open}…</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setActiveModal({ kind: "clone-init" })}
-            >
-              <GitFork size={14} />
-              <span>{t.cloneInit}…</span>
-            </button>
-          </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void handleOpenRepoDialog()}
+                >
+                  <FolderOpen size={14} />
+                  <span>{t.open}…</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setActiveModal({ kind: "clone-init" })}
+                >
+                  <GitFork size={14} />
+                  <span>{t.cloneInit}…</span>
+                </button>
+              </div>
+            </>
+          )}
 
           {recentRepos.length > 0 && (
             <div
@@ -1557,11 +1736,14 @@ export const App: React.FC = () => {
             )}
 
             {viewMode === "smart-unified" && (
-              <div className="smartgit-standard-grid">
+              <div
+                className="smartgit-standard-grid"
+                style={{ gridTemplateColumns: `${smartStageWidth}px 5px 1fr` }}
+              >
                 <div
                   style={{
-                    borderRight: "1px solid var(--border)",
                     minHeight: 0,
+                    minWidth: 0,
                   }}
                 >
                   <WorkingCopyPane
@@ -1675,6 +1857,20 @@ export const App: React.FC = () => {
                     }}
                   />
                 </div>
+
+                <div
+                  className="col-resizer"
+                  onMouseDown={handleStartResizeSmartStage}
+                  onDoubleClick={() => {
+                    setSmartStageWidth(340);
+                    try {
+                      localStorage.setItem(STORAGE_SMART_STAGE_WIDTH, "340");
+                    } catch {
+                      // Ignore
+                    }
+                  }}
+                  title="Drag to resize Staged / Unstaged pane (double-click to reset)"
+                />
 
                 <div
                   ref={smartRightColRef}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   FolderTree,
@@ -20,6 +20,9 @@ export interface SelectedDiffTarget {
   staged: boolean;
   untracked: boolean;
 }
+
+const STORAGE_STAGE_COL_WIDTH = "gitspace.stageColWidth";
+const DEFAULT_STAGE_COL_WIDTH = 375;
 
 const CONVENTIONAL_PREFIXES = [
   "feat: ",
@@ -103,6 +106,47 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
       return false;
     }
   });
+  const [stageColWidth, setStageColWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_STAGE_COL_WIDTH));
+      return saved >= 240 && saved <= 760 ? saved : DEFAULT_STAGE_COL_WIDTH;
+    } catch {
+      return DEFAULT_STAGE_COL_WIDTH;
+    }
+  });
+  const stageColWidthRef = useRef(stageColWidth);
+  stageColWidthRef.current = stageColWidth;
+
+  const handleStartResizeStageCol = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = stageColWidthRef.current;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(240, Math.min(760, startWidth + (ev.clientX - startX)));
+      setStageColWidth(next);
+    };
+
+    const onUp = () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      try {
+        localStorage.setItem(
+          STORAGE_STAGE_COL_WIDTH,
+          String(stageColWidthRef.current)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     try {
@@ -463,8 +507,28 @@ export const WorkingCopyPane: React.FC<WorkingCopyPaneProps> = ({
   }
 
   return (
-    <div className="working-copy-grid">
+    <div
+      className="working-copy-grid"
+      style={{ gridTemplateColumns: `${stageColWidth}px 5px 1fr` }}
+    >
       {fileColumnContent}
+
+      <div
+        className="col-resizer"
+        onMouseDown={handleStartResizeStageCol}
+        onDoubleClick={() => {
+          setStageColWidth(DEFAULT_STAGE_COL_WIDTH);
+          try {
+            localStorage.setItem(
+              STORAGE_STAGE_COL_WIDTH,
+              String(DEFAULT_STAGE_COL_WIDTH)
+            );
+          } catch {
+            // Ignore
+          }
+        }}
+        title="Drag to resize Staged / Unstaged pane (double-click to reset)"
+      />
 
       <DiffViewer
         repoPath={repoPath}
